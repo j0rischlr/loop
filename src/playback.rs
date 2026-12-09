@@ -1,5 +1,7 @@
 use std::cmp::Ordering;
 
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+
 use crate::models::Track;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,11 +400,18 @@ fn compare_column(left: &Track, right: &Track, column: DetailColumn, dir: SortDi
 fn cmp_text(left: &str, right: &str, dir: SortDir) -> Ordering {
     let left_missing = left.trim().is_empty();
     let right_missing = right.trim().is_empty();
-    cmp_missing(
-        left_missing,
-        right_missing,
-        directed(left.to_lowercase().cmp(&right.to_lowercase()), dir),
-    )
+    let folded = directed(fold_sort_key(left).cmp(&fold_sort_key(right)), dir);
+    let original = directed(left.cmp(right), dir);
+    cmp_missing(left_missing, right_missing, folded.then(original))
+}
+
+/// Minuscules sans signes diacritiques, pour un tri insensible à la casse et aux accents.
+fn fold_sort_key(value: &str) -> String {
+    value
+        .nfd()
+        .filter(|ch| !is_combining_mark(*ch))
+        .collect::<String>()
+        .to_lowercase()
 }
 
 fn directed(ordering: Ordering, dir: SortDir) -> Ordering {
@@ -535,7 +544,7 @@ mod tests {
 
         let title = cycle_column(none, DetailColumn::Title);
         assert_eq!(title.dir, SortDir::Asc);
-        assert_eq!(sort_indices(&tracks, title), vec![1, 2, 0, 3]);
+        assert_eq!(sort_indices(&tracks, title), vec![2, 1, 0, 3]);
         let title = cycle_column(title, DetailColumn::Title);
         assert_eq!(title.dir, SortDir::Desc);
         assert_eq!(sort_indices(&tracks, title), vec![3, 0, 1, 2]);
@@ -562,6 +571,31 @@ mod tests {
         assert_eq!(switched.column, Some(DetailColumn::Album));
         assert_eq!(switched.dir, SortDir::Asc);
         assert_eq!(sort_indices(&tracks, switched), vec![3, 1, 0, 2]);
+
+        let accented = vec![
+            row("v", "Veilleuse", "Été", "Soul", 2020, 10),
+            row("e1", "Écume", "Sel", "électro", 2021, 20),
+            row("e2", "ecume", "été", "Electro", 2022, 30),
+        ];
+        let by_title = DetailSort {
+            column: Some(DetailColumn::Title),
+            dir: SortDir::Asc,
+        };
+        assert_eq!(sort_indices(&accented, by_title), vec![2, 1, 0]);
+        let by_title = cycle_column(by_title, DetailColumn::Title);
+        assert_eq!(sort_indices(&accented, by_title), vec![0, 1, 2]);
+        let by_album = DetailSort {
+            column: Some(DetailColumn::Album),
+            dir: SortDir::Asc,
+        };
+        assert_eq!(sort_indices(&accented, by_album), vec![0, 2, 1]);
+        let by_genre = DetailSort {
+            column: Some(DetailColumn::Genre),
+            dir: SortDir::Asc,
+        };
+        assert_eq!(sort_indices(&accented, by_genre), vec![2, 1, 0]);
+        assert_eq!(fold_sort_key("Écume"), fold_sort_key("ecume"));
+        assert_eq!(fold_sort_key("Été"), "ete");
     }
 
     fn row(id: &str, title: &str, album: &str, genre: &str, year: i32, duration: u32) -> Track {
