@@ -597,484 +597,535 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.logged-in: HorizontalLayout {
-            Rectangle {
-                width: root.compact ? 76px : 228px;
-                background: #10131b;
-                VerticalLayout {
-                    padding-top: 18px;
-                    padding-bottom: 18px;
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 6px;
-                    HorizontalLayout {
-                        spacing: 10px;
-                        padding-left: 8px;
-                        padding-bottom: 16px;
-                        Rectangle {
-                            width: 28px;
-                            height: 28px;
-                            border-radius: 14px;
-                            border-width: 3px;
-                            border-color: #8b7cff;
+        if root.logged-in: VerticalLayout {
+            HorizontalLayout {
+                vertical-stretch: 1;
+                Rectangle {
+                    width: root.compact ? 92px : 228px;
+                    background: #10131b;
+                    VerticalLayout {
+                        padding-top: 18px;
+                        padding-bottom: 18px;
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            padding-left: 4px;
+                            padding-bottom: 16px;
+                            cross-axis-alignment: center;
                             Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: #5ee0c5;
-                                x: 14px;
-                                y: 2px;
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 14px;
+                                border-width: 3px;
+                                border-color: #8b7cff;
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    background: #5ee0c5;
+                                    x: 14px;
+                                    y: 2px;
+                                }
+                            }
+                            if !root.compact: Text {
+                                text: "loop";
+                                color: #f4f6fb;
+                                font-size: 22px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            if root.compact: Rectangle { horizontal-stretch: 1; }
+                            account := Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 8px;
+                                background: account-touch.has-hover || account-menu.is-open ? #222838 : transparent;
+                                animate background { duration: 120ms; }
+                                Text {
+                                    text: "⋮";
+                                    color: #c5ccdb;
+                                    font-size: 18px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                account-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (account-menu.is-open) { account-menu.close(); }
+                                        else { account-menu.show(); }
+                                    }
+                                }
+                                account-menu := PopupWindow {
+                                    close-policy: close-on-click-outside;
+                                    x: -152px;
+                                    y: parent.height + 6px;
+                                    width: 180px;
+                                    height: 52px;
+                                    Rectangle {
+                                        width: 100%;
+                                        height: 100%;
+                                        border-radius: 12px;
+                                        background: #181c27;
+                                        border-width: 1px;
+                                        border-color: #2c3348;
+                                        drop-shadow-blur: 18px;
+                                        drop-shadow-color: #00000088;
+                                        drop-shadow-offset-y: 8px;
+                                        Rectangle {
+                                            x: 6px;
+                                            y: 6px;
+                                            width: parent.width - 12px;
+                                            height: parent.height - 12px;
+                                            border-radius: 8px;
+                                            background: out.has-hover ? #3a2430 : transparent;
+                                            Text {
+                                                text: "Déconnexion";
+                                                color: #ffb3c0;
+                                                font-size: 13px;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            out := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    account-menu.close();
+                                                    root.logout();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
-                        if !root.compact: Text {
-                            text: "loop";
-                            color: #f4f6fb;
-                            font-size: 22px;
-                            font-weight: 700;
-                            vertical-alignment: center;
+                        NavButton { label: root.compact ? "A" : "Albums"; active: root.page == 0 || root.page == 5 || root.page == 6; clicked => { root.navigate(0); } }
+                        NavButton { label: root.compact ? "Ar" : "Artistes"; active: root.page == 1; clicked => { root.navigate(1); } }
+                        NavButton { label: root.compact ? "P" : "Playlists"; active: root.page == 2; clicked => { root.navigate(2); } }
+                        NavButton { label: root.compact ? "R" : "Recherche"; active: root.page == 3; clicked => { root.navigate(3); } }
+                        NavButton { label: root.compact ? "F" : "File"; active: root.page == 4; clicked => { root.navigate(4); } }
+                        Rectangle { vertical-stretch: 1; }
+                        if !root.compact: HorizontalLayout {
+                            padding-left: 8px;
+                            Text {
+                                text: "Espace lecture · flèches";
+                                color: #667086;
+                                font-size: 11px;
+                            }
                         }
                     }
-                    NavButton { label: root.compact ? "A" : "Albums"; active: root.page == 0 || root.page == 5 || root.page == 6; clicked => { root.navigate(0); } }
-                    NavButton { label: root.compact ? "Ar" : "Artistes"; active: root.page == 1; clicked => { root.navigate(1); } }
-                    NavButton { label: root.compact ? "P" : "Playlists"; active: root.page == 2; clicked => { root.navigate(2); } }
-                    NavButton { label: root.compact ? "R" : "Recherche"; active: root.page == 3; clicked => { root.navigate(3); } }
-                    NavButton { label: root.compact ? "F" : "File"; active: root.page == 4; clicked => { root.navigate(4); } }
-                    Rectangle { vertical-stretch: 1; }
-                    if !root.compact: HorizontalLayout {
-                        padding-left: 8px;
-                        Text {
-                            text: "Espace lecture · flèches";
-                            color: #667086;
-                            font-size: 11px;
-                        }
-                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
                     Rectangle {
-                        height: 36px;
-                        border-radius: 10px;
-                        background: out.has-hover ? #241820 : transparent;
-                        Text {
-                            text: root.compact ? "×" : "Déconnexion";
-                            color: #d7b4be;
-                            font-size: 13px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        height: 72px;
+                        HorizontalLayout {
+                            padding-left: 28px;
+                            padding-right: 24px;
+                            spacing: 16px;
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: root.page-title;
+                                    color: #f4f6fb;
+                                    font-size: 22px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+                                if root.hint != "": Text {
+                                    text: root.hint;
+                                    color: #8d95a8;
+                                    font-size: 12px;
+                                }
+                            }
+                            Rectangle {
+                                width: root.compact ? 180px : 280px;
+                                height: 40px;
+                                border-radius: 12px;
+                                background: #161a24;
+                                border-width: 1px;
+                                border-color: search.has-focus ? #8b7cff : #2c3348;
+                                animate border-color { duration: 140ms; }
+                                property <int> seen: 0;
+                                property <int> tick: root.focus-tick;
+                                changed tick => {
+                                    if (tick != seen) {
+                                        seen = tick;
+                                        search.focus();
+                                    }
+                                }
+                                search := TextInput {
+                                    x: 12px;
+                                    y: (parent.height - self.height) / 2;
+                                    width: parent.width - 24px;
+                                    text <=> root.search-query;
+                                    font-size: 14px;
+                                    color: #f4f6fb;
+                                    single-line: true;
+                                    accepted => { root.search-submit(); }
+                                }
+                            }
+                            Text {
+                                text: root.username;
+                                color: #9aa3b8;
+                                font-size: 13px;
+                                overflow: elide;
+                            }
                         }
-                        out := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.logout(); }
+                    }
+
+                    if root.error != "": Rectangle {
+                        height: 36px;
+                        background: #3a2430;
+                        Text {
+                            x: 28px;
+                            text: root.error;
+                            color: #ffb3c0;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        clip: true;
+                        if root.page == 0 || root.page == 6: Flickable {
+                            width: 100%;
+                            height: 100%;
+                            property <length> cell-w: 176px;
+                            property <length> cell-h: 236px;
+                            property <int> columns: max(2, floor((self.width - 36px) / cell-w));
+                            property <float> rows: ceil(max(root.albums.length, 1) * 1.0 / max(columns, 1));
+                            content-height: rows * cell-h + (root.has-more ? 64px : 24px);
+                            content-width: self.width;
+
+                            if root.albums.length == 0: Text {
+                                x: 28px;
+                                y: 12px;
+                                text: "Aucun album pour le moment.";
+                                color: #8d95a8;
+                            }
+
+                            for album[i] in root.albums: AlbumCard {
+                                x: 24px + mod(i, parent.columns) * parent.cell-w;
+                                y: floor(i * 1.0 / max(parent.columns, 1)) * parent.cell-h;
+                                width: 164px;
+                                height: 220px;
+                                album: album;
+                                open => { root.open-album(album.id); }
+                                play => { root.play-album(album.id); }
+                            }
+
+                            if root.has-more && root.page == 0: Chip {
+                                x: 24px;
+                                y: parent.rows * parent.cell-h;
+                                width: 160px;
+                                label: "Charger plus";
+                                clicked => { root.load-more(); }
+                            }
+                        }
+
+                        if root.page == 1: ListView {
+                            for artist in root.artists: Rectangle {
+                                height: artist.show-letter ? 78px : 52px;
+                                VerticalLayout {
+                                    if artist.show-letter: Text {
+                                        text: artist.letter;
+                                        color: #8b7cff;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        height: 26px;
+                                    }
+                                    Rectangle {
+                                        height: 48px;
+                                        border-radius: 10px;
+                                        background: art.has-hover ? #1c2230 : transparent;
+                                        animate background { duration: 120ms; }
+                                        HorizontalLayout {
+                                            padding-left: 16px;
+                                            padding-right: 20px;
+                                            spacing: 12px;
+                                            Text {
+                                                text: artist.name;
+                                                color: #f4f6fb;
+                                                font-size: 15px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                            }
+                                            Text {
+                                                text: artist.meta;
+                                                color: #8d95a8;
+                                                font-size: 13px;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        art := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open-artist(artist.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.page == 2: ListView {
+                            for playlist in root.playlists: Rectangle {
+                                height: 64px;
+                                border-radius: 12px;
+                                background: pl.has-hover ? #1c2230 : transparent;
+                                animate background { duration: 120ms; }
+                                VerticalLayout {
+                                    padding-left: 18px;
+                                    alignment: center;
+                                    Text {
+                                        text: playlist.name;
+                                        color: #f4f6fb;
+                                        font-size: 16px;
+                                        font-weight: 600;
+                                    }
+                                    Text {
+                                        text: playlist.meta;
+                                        color: #8d95a8;
+                                        font-size: 13px;
+                                    }
+                                }
+                                pl := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-playlist(playlist.id); }
+                                }
+                            }
+                        }
+
+                        if root.page == 3: Flickable {
+                            width: 100%;
+                            height: 100%;
+                            content-width: self.width;
+                            content-height: 920px;
+                            VerticalLayout {
+                                padding-top: 8px;
+                                padding-right: 24px;
+                                padding-bottom: 24px;
+                                padding-left: 24px;
+                                spacing: 14px;
+                                cross-axis-alignment: stretch;
+                                Text { text: "Artistes"; color: #8d95a8; font-size: 12px; font-weight: 700; }
+                                if root.search-artists.length == 0: Text { text: "Aucun artiste."; color: #667086; }
+                                for artist in root.search-artists: Text {
+                                    text: artist.name + "  ·  " + artist.meta;
+                                    color: #f4f6fb;
+                                    font-size: 15px;
+                                }
+                                Text { text: "Albums"; color: #8d95a8; font-size: 12px; font-weight: 700; }
+                                if root.search-albums.length == 0: Text { text: "Aucun album."; color: #667086; }
+                                for album in root.search-albums: Rectangle {
+                                    height: 42px;
+                                    width: 100%;
+                                    Text {
+                                        text: album.title + " — " + album.artist;
+                                        color: #f4f6fb;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: left;
+                                        width: 100%;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.open-album(album.id); }
+                                    }
+                                }
+                                Text { text: "Titres"; color: #8d95a8; font-size: 12px; font-weight: 700; }
+                                if root.search-tracks.length == 0: Text { text: "Aucun titre."; color: #667086; }
+                                for track[i] in root.search-tracks: TrackRow {
+                                    track: track;
+                                    active: track.id == root.current-id;
+                                    clicked => { root.play-track(i); }
+                                }
+                            }
+                        }
+
+                        if root.page == 4 && root.queue.length == 0: Text {
+                            x: 28px;
+                            y: 16px;
+                            text: "La file d'attente est vide.";
+                            color: #8d95a8;
+                        }
+                        if root.page == 4 && root.queue.length > 0: ListView {
+                            for track[i] in root.queue: TrackRow {
+                                track: track;
+                                active: i == root.queue-index;
+                                clicked => { root.play-queue(i); }
+                            }
+                        }
+
+                        if root.page == 5: VerticalLayout {
+                            padding-top: 8px;
+                            padding-right: 24px;
+                            padding-bottom: 12px;
+                            padding-left: 24px;
+                            spacing: 16px;
+                            HorizontalLayout {
+                                spacing: 18px;
+                                CoverArt {
+                                    width: 180px;
+                                    height: 180px;
+                                    cover: root.detail-cover;
+                                    has-cover: root.detail-has-cover;
+                                    tint: root.detail-tint;
+                                    mark: root.detail-title;
+                                    radius: 18px;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 8px;
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        text: root.detail-title;
+                                        color: #f4f6fb;
+                                        font-size: 28px;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: root.detail-subtitle;
+                                        color: #9aa3b8;
+                                        font-size: 14px;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        padding-top: 8px;
+                                        Chip { label: "Tout lire"; active: true; clicked => { root.play-tracks(0); } }
+                                        Chip { label: "Mélanger"; clicked => { root.play-tracks(-1); } }
+                                        Chip { label: "Retour"; clicked => { root.back(); } }
+                                    }
+                                }
+                            }
+                            ListView {
+                                vertical-stretch: 1;
+                                for track[i] in root.tracks: TrackRow {
+                                    track: track;
+                                    active: track.id == root.current-id;
+                                    clicked => { root.play-track(i); }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            VerticalLayout {
-                horizontal-stretch: 1;
-                Rectangle {
-                    height: 72px;
-                    HorizontalLayout {
-                        padding-left: 28px;
-                        padding-right: 24px;
-                        spacing: 16px;
+            Rectangle {
+                height: 108px;
+                background: #12151d;
+                border-width: 1px;
+                border-color: #262c3c;
+                HorizontalLayout {
+                    padding-top: 14px;
+                    padding-bottom: 14px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 16px;
+                    cross-axis-alignment: center;
+                    CoverArt {
+                        width: 72px;
+                        height: 72px;
+                        cover: root.now-cover;
+                        has-cover: root.now-has-cover;
+                        tint: root.now-tint;
+                        mark: root.now-title;
+                        radius: 12px;
+                    }
+                    VerticalLayout {
                         alignment: center;
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 1;
-                            Text {
-                                text: root.page-title;
-                                color: #f4f6fb;
-                                font-size: 22px;
-                                font-weight: 700;
-                                overflow: elide;
-                            }
-                            if root.hint != "": Text {
-                                text: root.hint;
-                                color: #8d95a8;
-                                font-size: 12px;
-                            }
-                        }
-                        Rectangle {
-                            width: root.compact ? 180px : 280px;
-                            height: 40px;
-                            border-radius: 12px;
-                            background: #161a24;
-                            border-width: 1px;
-                            border-color: search.has-focus ? #8b7cff : #2c3348;
-                            animate border-color { duration: 140ms; }
-                            property <int> seen: 0;
-                            property <int> tick: root.focus-tick;
-                            changed tick => {
-                                if (tick != seen) {
-                                    seen = tick;
-                                    search.focus();
-                                }
-                            }
-                            search := TextInput {
-                                x: 12px;
-                                y: (parent.height - self.height) / 2;
-                                width: parent.width - 24px;
-                                text <=> root.search-query;
-                                font-size: 14px;
-                                color: #f4f6fb;
-                                single-line: true;
-                                accepted => { root.search-submit(); }
-                            }
+                        width: root.compact ? 120px : 190px;
+                        Text {
+                            text: root.now-title;
+                            color: #f4f6fb;
+                            font-size: 14px;
+                            font-weight: 700;
+                            overflow: elide;
                         }
                         Text {
-                            text: root.username;
-                            color: #9aa3b8;
-                            font-size: 13px;
+                            text: root.buffering ? "Mise en mémoire tampon…" : root.now-artist;
+                            color: root.buffering ? #5ee0c5 : #8d95a8;
+                            font-size: 12px;
                             overflow: elide;
                         }
                     }
-                }
-
-                if root.error != "": Rectangle {
-                    height: 36px;
-                    background: #3a2430;
-                    Text {
-                        x: 28px;
-                        text: root.error;
-                        color: #ffb3c0;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-
-                Rectangle {
-                    vertical-stretch: 1;
-                    clip: true;
-                    if root.page == 0 || root.page == 6: Flickable {
-                        width: 100%;
-                        height: 100%;
-                        property <length> cell-w: 176px;
-                        property <length> cell-h: 236px;
-                        property <int> columns: max(2, floor((self.width - 36px) / cell-w));
-                        property <float> rows: ceil(max(root.albums.length, 1) * 1.0 / max(columns, 1));
-                        content-height: rows * cell-h + (root.has-more ? 64px : 24px);
-                        content-width: self.width;
-
-                        if root.albums.length == 0: Text {
-                            x: 28px;
-                            y: 12px;
-                            text: "Aucun album pour le moment.";
-                            color: #8d95a8;
-                        }
-
-                        for album[i] in root.albums: AlbumCard {
-                            x: 24px + mod(i, parent.columns) * parent.cell-w;
-                            y: floor(i * 1.0 / max(parent.columns, 1)) * parent.cell-h;
-                            width: 164px;
-                            height: 220px;
-                            album: album;
-                            open => { root.open-album(album.id); }
-                            play => { root.play-album(album.id); }
-                        }
-
-                        if root.has-more && root.page == 0: Chip {
-                            x: 24px;
-                            y: parent.rows * parent.cell-h;
-                            width: 160px;
-                            label: "Charger plus";
-                            clicked => { root.load-more(); }
-                        }
-                    }
-
-                    if root.page == 1: ListView {
-                        for artist in root.artists: Rectangle {
-                            height: artist.show-letter ? 78px : 52px;
-                            VerticalLayout {
-                                if artist.show-letter: Text {
-                                    text: artist.letter;
-                                    color: #8b7cff;
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    height: 26px;
-                                }
-                                Rectangle {
-                                    height: 48px;
-                                    border-radius: 10px;
-                                    background: art.has-hover ? #1c2230 : transparent;
-                                    animate background { duration: 120ms; }
-                                    HorizontalLayout {
-                                        padding-left: 16px;
-                                        padding-right: 20px;
-                                        spacing: 12px;
-                                        Text {
-                                            text: artist.name;
-                                            color: #f4f6fb;
-                                            font-size: 15px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                            horizontal-stretch: 1;
-                                        }
-                                        Text {
-                                            text: artist.meta;
-                                            color: #8d95a8;
-                                            font-size: 13px;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                    art := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.open-artist(artist.id); }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if root.page == 2: ListView {
-                        for playlist in root.playlists: Rectangle {
-                            height: 64px;
-                            border-radius: 12px;
-                            background: pl.has-hover ? #1c2230 : transparent;
-                            animate background { duration: 120ms; }
-                            VerticalLayout {
-                                padding-left: 18px;
-                                alignment: center;
-                                Text {
-                                    text: playlist.name;
-                                    color: #f4f6fb;
-                                    font-size: 16px;
-                                    font-weight: 600;
-                                }
-                                Text {
-                                    text: playlist.meta;
-                                    color: #8d95a8;
-                                    font-size: 13px;
-                                }
-                            }
-                            pl := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.open-playlist(playlist.id); }
-                            }
-                        }
-                    }
-
-                    if root.page == 3: Flickable {
-                        width: 100%;
-                        height: 100%;
-                        content-width: self.width;
-                        content-height: 920px;
-                        VerticalLayout {
-                            padding-top: 8px;
-                            padding-right: 24px;
-                            padding-bottom: 24px;
-                            padding-left: 24px;
-                            spacing: 14px;
-                            cross-axis-alignment: stretch;
-                            Text { text: "Artistes"; color: #8d95a8; font-size: 12px; font-weight: 700; }
-                            if root.search-artists.length == 0: Text { text: "Aucun artiste."; color: #667086; }
-                            for artist in root.search-artists: Text {
-                                text: artist.name + "  ·  " + artist.meta;
-                                color: #f4f6fb;
-                                font-size: 15px;
-                            }
-                            Text { text: "Albums"; color: #8d95a8; font-size: 12px; font-weight: 700; }
-                            if root.search-albums.length == 0: Text { text: "Aucun album."; color: #667086; }
-                            for album in root.search-albums: Rectangle {
-                                height: 42px;
-                                width: 100%;
-                                Text {
-                                    text: album.title + " — " + album.artist;
-                                    color: #f4f6fb;
-                                    vertical-alignment: center;
-                                    horizontal-alignment: left;
-                                    width: 100%;
-                                }
-                                TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.open-album(album.id); }
-                                }
-                            }
-                            Text { text: "Titres"; color: #8d95a8; font-size: 12px; font-weight: 700; }
-                            if root.search-tracks.length == 0: Text { text: "Aucun titre."; color: #667086; }
-                            for track[i] in root.search-tracks: TrackRow {
-                                track: track;
-                                active: track.id == root.current-id;
-                                clicked => { root.play-track(i); }
-                            }
-                        }
-                    }
-
-                    if root.page == 4 && root.queue.length == 0: Text {
-                        x: 28px;
-                        y: 16px;
-                        text: "La file d'attente est vide.";
-                        color: #8d95a8;
-                    }
-                    if root.page == 4 && root.queue.length > 0: ListView {
-                        for track[i] in root.queue: TrackRow {
-                            track: track;
-                            active: i == root.queue-index;
-                            clicked => { root.play-queue(i); }
-                        }
-                    }
-
-                    if root.page == 5: VerticalLayout {
-                        padding-top: 8px;
-                        padding-right: 24px;
-                        padding-bottom: 12px;
-                        padding-left: 24px;
-                        spacing: 16px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        horizontal-stretch: 1;
                         HorizontalLayout {
-                            spacing: 18px;
-                            CoverArt {
-                                width: 180px;
-                                height: 180px;
-                                cover: root.detail-cover;
-                                has-cover: root.detail-has-cover;
-                                tint: root.detail-tint;
-                                mark: root.detail-title;
-                                radius: 18px;
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: 8px;
-                                horizontal-stretch: 1;
-                                Text {
-                                    text: root.detail-title;
-                                    color: #f4f6fb;
-                                    font-size: 28px;
-                                    font-weight: 700;
-                                    wrap: word-wrap;
-                                }
-                                Text {
-                                    text: root.detail-subtitle;
-                                    color: #9aa3b8;
-                                    font-size: 14px;
-                                    wrap: word-wrap;
-                                }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    padding-top: 8px;
-                                    Chip { label: "Tout lire"; active: true; clicked => { root.play-tracks(0); } }
-                                    Chip { label: "Mélanger"; clicked => { root.play-tracks(-1); } }
-                                    Chip { label: "Retour"; clicked => { root.back(); } }
-                                }
-                            }
-                        }
-                        ListView {
-                            vertical-stretch: 1;
-                            for track[i] in root.tracks: TrackRow {
-                                track: track;
-                                active: track.id == root.current-id;
-                                clicked => { root.play-track(i); }
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    height: 108px;
-                    background: #12151d;
-                    border-width: 1px;
-                    border-color: #262c3c;
-                    HorizontalLayout {
-                        padding-top: 14px;
-                        padding-bottom: 14px;
-                        padding-left: 18px;
-                        padding-right: 18px;
-                        spacing: 16px;
-                        cross-axis-alignment: center;
-                        CoverArt {
-                            width: 72px;
-                            height: 72px;
-                            cover: root.now-cover;
-                            has-cover: root.now-has-cover;
-                            tint: root.now-tint;
-                            mark: root.now-title;
-                            radius: 12px;
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            width: root.compact ? 120px : 190px;
-                            Text {
-                                text: root.now-title;
-                                color: #f4f6fb;
-                                font-size: 14px;
-                                font-weight: 700;
-                                overflow: elide;
-                            }
-                            Text {
-                                text: root.buffering ? "Mise en mémoire tampon…" : root.now-artist;
-                                color: root.buffering ? #5ee0c5 : #8d95a8;
-                                font-size: 12px;
-                                overflow: elide;
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 6px;
-                            horizontal-stretch: 1;
-                            HorizontalLayout {
-                                alignment: center;
-                                spacing: 8px;
-                                height: 44px;
-                                Rectangle {
-                                    width: 36px; height: 36px; border-radius: 18px;
-                                    background: prev.has-hover ? #222838 : transparent;
-                                    Text { text: "⏮"; color: #f4f6fb; horizontal-alignment: center; vertical-alignment: center; }
-                                    prev := TouchArea { mouse-cursor: pointer; clicked => { root.prev(); } }
-                                }
-                                Rectangle {
-                                    width: 48px; height: 48px; border-radius: 24px;
-                                    background: play.has-hover ? #9d90ff : #8b7cff;
-                                    animate background { duration: 120ms; }
-                                    Text {
-                                        text: root.playing ? "❚❚" : "▶";
-                                        color: #0c0e13;
-                                        font-weight: 700;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                    play := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-play(); } }
-                                }
-                                Rectangle {
-                                    width: 36px; height: 36px; border-radius: 18px;
-                                    background: nxt.has-hover ? #222838 : transparent;
-                                    Text { text: "⏭"; color: #f4f6fb; horizontal-alignment: center; vertical-alignment: center; }
-                                    nxt := TouchArea { mouse-cursor: pointer; clicked => { root.next-track(); } }
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: root.time-current; color: #8d95a8; font-size: 11px; width: 42px; horizontal-alignment: right; }
-                                SeekControl {
-                                    horizontal-stretch: 1;
-                                    value: root.progress;
-                                    scrubbing <=> root.scrubbing;
-                                    changed(value) => { root.scrubbing = true; }
-                                    released(value) => { root.scrubbing = false; root.seek(value); }
-                                }
-                                Text { text: root.time-total; color: #8d95a8; font-size: 11px; width: 42px; }
-                            }
-                        }
-                        VerticalLayout {
                             alignment: center;
                             spacing: 8px;
-                            width: root.compact ? 92px : 150px;
-                            HorizontalLayout {
-                                spacing: 6px;
-                                alignment: center;
-                                Chip { label: root.shuffle ? "Aléatoire" : "Ordre"; active: root.shuffle; clicked => { root.toggle-shuffle(); } }
-                                Chip {
-                                    label: root.repeat-mode == 1 ? "Tout" : root.repeat-mode == 2 ? "1" : "Répéter";
-                                    active: root.repeat-mode != 0;
-                                    clicked => { root.cycle-repeat(); }
-                                }
+                            height: 44px;
+                            Rectangle {
+                                width: 36px; height: 36px; border-radius: 18px;
+                                background: prev.has-hover ? #222838 : transparent;
+                                Text { text: "⏮"; color: #f4f6fb; horizontal-alignment: center; vertical-alignment: center; }
+                                prev := TouchArea { mouse-cursor: pointer; clicked => { root.prev(); } }
                             }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: "Vol"; color: #8d95a8; font-size: 11px; width: 28px; vertical-alignment: center; }
-                                SeekControl {
-                                    horizontal-stretch: 1;
-                                    value: root.volume;
-                                    scrubbing: false;
-                                    changed(value) => { root.volume-changed(value); }
-                                    released(value) => { root.volume-changed(value); }
+                            Rectangle {
+                                width: 48px; height: 48px; border-radius: 24px;
+                                background: play.has-hover ? #9d90ff : #8b7cff;
+                                animate background { duration: 120ms; }
+                                Text {
+                                    text: root.playing ? "❚❚" : "▶";
+                                    color: #0c0e13;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
                                 }
+                                play := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-play(); } }
+                            }
+                            Rectangle {
+                                width: 36px; height: 36px; border-radius: 18px;
+                                background: nxt.has-hover ? #222838 : transparent;
+                                Text { text: "⏭"; color: #f4f6fb; horizontal-alignment: center; vertical-alignment: center; }
+                                nxt := TouchArea { mouse-cursor: pointer; clicked => { root.next-track(); } }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: root.time-current; color: #8d95a8; font-size: 11px; width: 42px; horizontal-alignment: right; }
+                            SeekControl {
+                                horizontal-stretch: 1;
+                                value: root.progress;
+                                scrubbing <=> root.scrubbing;
+                                changed(value) => { root.scrubbing = true; }
+                                released(value) => { root.scrubbing = false; root.seek(value); }
+                            }
+                            Text { text: root.time-total; color: #8d95a8; font-size: 11px; width: 42px; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        width: root.compact ? 92px : 150px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: center;
+                            Chip { label: root.shuffle ? "Aléatoire" : "Ordre"; active: root.shuffle; clicked => { root.toggle-shuffle(); } }
+                            Chip {
+                                label: root.repeat-mode == 1 ? "Tout" : root.repeat-mode == 2 ? "1" : "Répéter";
+                                active: root.repeat-mode != 0;
+                                clicked => { root.cycle-repeat(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Vol"; color: #8d95a8; font-size: 11px; width: 28px; vertical-alignment: center; }
+                            SeekControl {
+                                horizontal-stretch: 1;
+                                value: root.volume;
+                                scrubbing: false;
+                                changed(value) => { root.volume-changed(value); }
+                                released(value) => { root.volume-changed(value); }
                             }
                         }
                     }
