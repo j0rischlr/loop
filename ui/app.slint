@@ -36,6 +36,12 @@ export struct PlaylistItem {
     id: string,
     name: string,
     meta: string,
+    owner: string,
+    initials: string,
+    image-id: string,
+    cover: image,
+    has-cover: bool,
+    tint: color,
 }
 
 component Field inherits Rectangle {
@@ -251,8 +257,14 @@ component ViewToggle inherits Rectangle {
     }
 }
 
-component ArtistCard inherits Rectangle {
-    in property <ArtistItem> artist;
+component JacketCard inherits Rectangle {
+    in property <string> name;
+    in property <string> meta;
+    in property <image> cover;
+    in property <bool> has-cover;
+    in property <color> tint;
+    in property <string> mark;
+    in property <bool> round: false;
     callback open();
 
     border-radius: 18px;
@@ -263,23 +275,24 @@ component ArtistCard inherits Rectangle {
         padding: 10px;
         spacing: 8px;
         Rectangle {
-            height: 136px;
+            height: root.round ? 136px : self.width;
+            clip: !root.round;
             CoverArt {
-                width: area.has-hover ? 124px : 112px;
+                width: root.round ? (area.has-hover ? 124px : 112px) : (area.has-hover ? parent.width : parent.width - 8px);
                 height: self.width;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                radius: self.width / 2;
-                cover: root.artist.cover;
-                has-cover: root.artist.has-cover;
-                tint: root.artist.tint;
-                mark: root.artist.initials;
-                mark-size: 32px;
+                radius: root.round ? self.width / 2 : 16px;
+                cover: root.cover;
+                has-cover: root.has-cover;
+                tint: root.tint;
+                mark: root.mark;
+                mark-size: root.round ? 32px : 28px;
                 animate width { duration: 160ms; easing: ease-out; }
             }
         }
         Text {
-            text: root.artist.name;
+            text: root.name;
             color: #f4f6fb;
             font-size: 15px;
             font-weight: 600;
@@ -287,7 +300,7 @@ component ArtistCard inherits Rectangle {
             overflow: elide;
         }
         Text {
-            text: root.artist.meta;
+            text: root.meta;
             color: #8d95a8;
             font-size: 12px;
             horizontal-alignment: center;
@@ -300,14 +313,24 @@ component ArtistCard inherits Rectangle {
     }
 }
 
-component ArtistRow inherits Rectangle {
-    in property <ArtistItem> artist;
+component MediaRow inherits Rectangle {
+    in property <string> name;
+    in property <string> meta;
+    in property <string> aside;
+    in property <string> letter;
+    in property <bool> show-letter;
+    in property <bool> round: false;
+    in property <bool> stacked: false;
+    in property <image> cover;
+    in property <bool> has-cover;
+    in property <color> tint;
+    in property <string> mark;
     callback open();
 
-    height: root.artist.show-letter ? 86px : 60px;
+    height: root.show-letter ? 86px : (root.stacked ? 68px : 60px);
     VerticalLayout {
-        if root.artist.show-letter: Text {
-            text: root.artist.letter;
+        if root.show-letter: Text {
+            text: root.letter;
             color: #8b7cff;
             font-size: 12px;
             font-weight: 700;
@@ -315,7 +338,7 @@ component ArtistRow inherits Rectangle {
             vertical-alignment: center;
         }
         Rectangle {
-            height: 56px;
+            height: root.stacked ? 64px : 56px;
             border-radius: 12px;
             background: row.has-hover ? #1c2230 : transparent;
             animate background { duration: 140ms; easing: ease; }
@@ -327,15 +350,32 @@ component ArtistRow inherits Rectangle {
                 CoverArt {
                     width: 40px;
                     height: 40px;
-                    radius: 20px;
-                    cover: root.artist.cover;
-                    has-cover: root.artist.has-cover;
-                    tint: root.artist.tint;
-                    mark: root.artist.initials;
+                    radius: root.round ? 20px : 8px;
+                    cover: root.cover;
+                    has-cover: root.has-cover;
+                    tint: root.tint;
+                    mark: root.mark;
                     mark-size: 14px;
                 }
-                Text {
-                    text: root.artist.name;
+                if root.stacked: VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text {
+                        text: root.name;
+                        color: #f4f6fb;
+                        font-size: 15px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.meta;
+                        color: #8d95a8;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+                if !root.stacked: Text {
+                    text: root.name;
                     color: #f4f6fb;
                     font-size: 15px;
                     font-weight: 600;
@@ -343,11 +383,20 @@ component ArtistRow inherits Rectangle {
                     horizontal-stretch: 1;
                     overflow: elide;
                 }
-                Text {
-                    text: root.artist.meta;
+                if !root.stacked: Text {
+                    text: root.meta;
                     color: #8d95a8;
                     font-size: 13px;
                     vertical-alignment: center;
+                }
+                if root.aside != "": Text {
+                    text: root.aside;
+                    color: #9aa3b8;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    max-width: 140px;
+                    horizontal-stretch: 0;
                 }
             }
             row := TouchArea {
@@ -735,6 +784,7 @@ export component AppWindow inherits Window {
     in-out property <string> hint: "";
     in-out property <int> page: 0;
     in-out property <bool> artist-grid: true;
+    in-out property <bool> playlist-grid: true;
     in-out property <string> page-title: "Albums";
     in-out property <bool> compact: self.width < 920px;
 
@@ -783,6 +833,7 @@ export component AppWindow inherits Window {
     callback logout();
     callback navigate(int);
     callback artist-view-changed(bool);
+    callback playlist-view-changed(bool);
     callback open-album(string);
     callback open-artist(string);
     callback open-playlist(string);
@@ -1099,14 +1150,19 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 cross-axis-alignment: center;
                                 horizontal-stretch: 0;
-                                if root.page == 1: HorizontalLayout {
+                                if root.page == 1 || root.page == 2: HorizontalLayout {
                                     spacing: 4px;
                                     ViewToggle {
                                         grid: true;
-                                        active: root.artist-grid;
+                                        active: root.page == 2 ? root.playlist-grid : root.artist-grid;
                                         label: "Pochettes";
                                         clicked => {
-                                            if (!root.artist-grid) {
+                                            if (root.page == 2) {
+                                                if (!root.playlist-grid) {
+                                                    root.playlist-grid = true;
+                                                    root.playlist-view-changed(true);
+                                                }
+                                            } else if (!root.artist-grid) {
                                                 root.artist-grid = true;
                                                 root.artist-view-changed(true);
                                             }
@@ -1114,10 +1170,15 @@ export component AppWindow inherits Window {
                                     }
                                     ViewToggle {
                                         grid: false;
-                                        active: !root.artist-grid;
+                                        active: root.page == 2 ? !root.playlist-grid : !root.artist-grid;
                                         label: "Liste";
                                         clicked => {
-                                            if (root.artist-grid) {
+                                            if (root.page == 2) {
+                                                if (root.playlist-grid) {
+                                                    root.playlist-grid = false;
+                                                    root.playlist-view-changed(false);
+                                                }
+                                            } else if (root.artist-grid) {
                                                 root.artist-grid = false;
                                                 root.artist-view-changed(false);
                                             }
@@ -1233,12 +1294,18 @@ export component AppWindow inherits Window {
                                 color: #8d95a8;
                             }
 
-                            for artist[i] in root.artists: ArtistCard {
+                            for artist[i] in root.artists: JacketCard {
                                 x: 16px + mod(i, parent.columns) * parent.cell-w;
                                 y: 8px + floor(i * 1.0 / max(parent.columns, 1)) * parent.cell-h;
                                 width: parent.cell-w - 12px;
                                 height: parent.cell-h - 12px;
-                                artist: artist;
+                                name: artist.name;
+                                meta: artist.meta;
+                                cover: artist.cover;
+                                has-cover: artist.has-cover;
+                                tint: artist.tint;
+                                mark: artist.initials;
+                                round: true;
                                 open => { root.open-artist(artist.id); }
                             }
                         }
@@ -1250,37 +1317,69 @@ export component AppWindow inherits Window {
                             color: #8d95a8;
                         }
                         if root.page == 1 && !root.artist-grid && root.artists.length > 0: ListView {
-                            for artist in root.artists: ArtistRow {
-                                artist: artist;
+                            for artist in root.artists: MediaRow {
+                                name: artist.name;
+                                meta: artist.meta;
+                                letter: artist.letter;
+                                show-letter: artist.show-letter;
+                                round: true;
+                                cover: artist.cover;
+                                has-cover: artist.has-cover;
+                                tint: artist.tint;
+                                mark: artist.initials;
                                 open => { root.open-artist(artist.id); }
                             }
                         }
 
-                        if root.page == 2: ListView {
-                            for playlist in root.playlists: Rectangle {
-                                height: 64px;
-                                border-radius: 12px;
-                                background: pl.has-hover ? #1c2230 : transparent;
-                                animate background { duration: 120ms; }
-                                VerticalLayout {
-                                    padding-left: 18px;
-                                    alignment: center;
-                                    Text {
-                                        text: playlist.name;
-                                        color: #f4f6fb;
-                                        font-size: 16px;
-                                        font-weight: 600;
-                                    }
-                                    Text {
-                                        text: playlist.meta;
-                                        color: #8d95a8;
-                                        font-size: 13px;
-                                    }
-                                }
-                                pl := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.open-playlist(playlist.id); }
-                                }
+                        if root.page == 2 && root.playlist-grid: Flickable {
+                            width: 100%;
+                            height: 100%;
+                            property <length> cell-w: root.compact ? 188px : 236px;
+                            property <length> cell-h: root.compact ? 268px : 312px;
+                            property <int> columns: max(2, floor((self.width - 32px) / cell-w));
+                            property <float> rows: ceil(max(root.playlists.length, 1) * 1.0 / max(columns, 1));
+                            content-height: rows * cell-h + 24px;
+                            content-width: self.width;
+
+                            if root.playlists.length == 0: Text {
+                                x: 28px;
+                                y: 12px;
+                                text: "Aucune playlist pour le moment.";
+                                color: #8d95a8;
+                            }
+
+                            for playlist[i] in root.playlists: JacketCard {
+                                x: 16px + mod(i, parent.columns) * parent.cell-w;
+                                y: 8px + floor(i * 1.0 / max(parent.columns, 1)) * parent.cell-h;
+                                width: parent.cell-w - 16px;
+                                height: parent.cell-h - 16px;
+                                name: playlist.name;
+                                meta: playlist.meta;
+                                cover: playlist.cover;
+                                has-cover: playlist.has-cover;
+                                tint: playlist.tint;
+                                mark: playlist.initials;
+                                open => { root.open-playlist(playlist.id); }
+                            }
+                        }
+
+                        if root.page == 2 && !root.playlist-grid && root.playlists.length == 0: Text {
+                            x: 28px;
+                            y: 12px;
+                            text: "Aucune playlist pour le moment.";
+                            color: #8d95a8;
+                        }
+                        if root.page == 2 && !root.playlist-grid && root.playlists.length > 0: ListView {
+                            for playlist in root.playlists: MediaRow {
+                                stacked: true;
+                                name: playlist.name;
+                                meta: playlist.meta;
+                                aside: playlist.owner;
+                                cover: playlist.cover;
+                                has-cover: playlist.has-cover;
+                                tint: playlist.tint;
+                                mark: playlist.initials;
+                                open => { root.open-playlist(playlist.id); }
                             }
                         }
 

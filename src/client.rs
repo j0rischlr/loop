@@ -156,6 +156,47 @@ impl SubsonicClient {
         read_binary(response, "Portrait indisponible.")
     }
 
+    /// Pochette de playlist : `coverArt` si elle existe, sinon une mosaïque
+    /// des quatre premières pochettes distinctes de ses titres.
+    pub fn playlist_cover(&self, playlist: &Playlist) -> Result<Vec<u8>, Error> {
+        if !playlist.cover_art.is_empty() {
+            let bytes = self.cover(&playlist.cover_art, 480)?;
+            let image = covers::decode_image(&bytes)?;
+            return covers::encode_png(&covers::fit_within(image, 480));
+        }
+        self.playlist_mosaic(&playlist.id)
+    }
+
+    /// Jusqu'à quatre pochettes distinctes, déjà en cache quand c'est possible.
+    pub fn playlist_mosaic(&self, id: &str) -> Result<Vec<u8>, Error> {
+        let detail = self.playlist(id)?;
+        let mut tiles = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for song in &detail.songs {
+            let cover_id = song.cover_id();
+            if cover_id.is_empty() || !seen.insert(cover_id.to_string()) {
+                continue;
+            }
+            if let Ok(image) =
+                covers::load_cached_or_fetch(cover_id, || self.cover(cover_id, 300))
+            {
+                tiles.push(image);
+            }
+            if tiles.len() == 4 {
+                break;
+            }
+        }
+        if tiles.is_empty() {
+            return Err(Error::message("Pochette indisponible."));
+        }
+        let image = if tiles.len() == 1 {
+            tiles.remove(0)
+        } else {
+            covers::mosaic(&tiles)
+        };
+        covers::encode_png(&image)
+    }
+
     pub fn stream_url(&self, id: &str) -> String {
         self.endpoint("stream", &[("id", id)], false)
     }

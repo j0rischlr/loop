@@ -116,6 +116,19 @@ pub struct Playlist {
     pub duration: u32,
     #[serde(default)]
     pub cover_art: String,
+    #[serde(default)]
+    pub owner: String,
+}
+
+impl Playlist {
+    /// Clé de cache : la pochette Subsonic, ou une mosaïque propre à la playlist.
+    pub fn image_key(&self) -> String {
+        if self.cover_art.is_empty() {
+            format!("playlist-{}", self.id)
+        } else {
+            self.cover_art.clone()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

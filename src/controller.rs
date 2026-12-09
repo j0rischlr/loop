@@ -72,11 +72,18 @@ enum UiEvent {
     },
 }
 
+enum CoverKind {
+    Cover,
+    Artist(Artist),
+    /// Mosaïque des pochettes de titres, quand la playlist n'a pas de coverArt.
+    Mosaic(String),
+}
+
 struct CoverJob {
     client: SubsonicClient,
     id: String,
     generation: u64,
-    artist: Option<Artist>,
+    kind: CoverKind,
 }
 
 struct CoverReady {
@@ -92,6 +99,7 @@ struct Session {
     insecure: bool,
     volume: f32,
     artist_grid: bool,
+    playlist_grid: bool,
     volume_dirty: bool,
     last_save: Instant,
     server_url: String,
@@ -184,7 +192,8 @@ fn launch() -> Result<(), String> {
     ui.set_username(config.username.clone().into());
     ui.set_volume(config.volume);
     ui.set_insecure_tls(config.insecure_tls);
-    ui.set_artist_grid(config::artist_view_is_grid(&config.artist_view));
+    ui.set_artist_grid(config::view_is_grid(&config.artist_view));
+    ui.set_playlist_grid(config::view_is_grid(&config.playlist_view));
     ui.set_repeat_mode(0);
 
     let (tx, events) = std::sync::mpsc::channel();
@@ -204,7 +213,8 @@ fn launch() -> Result<(), String> {
         player,
         insecure: config.insecure_tls,
         volume: config.volume,
-        artist_grid: config::artist_view_is_grid(&config.artist_view),
+        artist_grid: config::view_is_grid(&config.artist_view),
+        playlist_grid: config::view_is_grid(&config.playlist_view),
         volume_dirty: false,
         last_save: Instant::now(),
         server_url: config.server_url.clone(),
@@ -343,14 +353,17 @@ fn spawn_cover_workers(
                 client,
                 id,
                 generation,
-                artist,
+                kind,
             } = job;
             // Réseau et décodage restent sur ce fil : l'interface ne fait que peindre.
-            let fetched = match artist {
-                Some(artist) => {
+            let fetched = match kind {
+                CoverKind::Artist(artist) => {
                     covers::load_cached_or_fetch(&id, || client.artist_portrait(&artist))
                 }
-                None => covers::load_cached_or_fetch(&id, || client.cover(&id, 300)),
+                CoverKind::Mosaic(playlist_id) => {
+                    covers::load_cached_or_fetch(&id, || client.playlist_mosaic(&playlist_id))
+                }
+                CoverKind::Cover => covers::load_cached_or_fetch(&id, || client.cover(&id, 300)),
             };
             if let Ok(image) = fetched {
                 let _ = tx.send(CoverReady {
@@ -396,6 +409,13 @@ fn wire(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Rc<Models>) {
     ui.on_artist_view_changed(move |grid| {
         let mut session = session_view.borrow_mut();
         session.artist_grid = grid;
+        flush_config(&mut session);
+    });
+
+    let session_playlist_view = session.clone();
+    ui.on_playlist_view_changed(move |grid| {
+        let mut session = session_playlist_view.borrow_mut();
+        session.playlist_grid = grid;
         flush_config(&mut session);
     });
 
@@ -597,6 +617,7 @@ fn begin_login(
     let tx = session.borrow().tx.clone();
     let volume = session.borrow().volume;
     let artist_grid = session.borrow().artist_grid;
+    let playlist_grid = session.borrow().playlist_grid;
     thread::spawn(
         move || match SubsonicClient::connect(&url, &user, &password, insecure) {
             Ok(client) => {
@@ -608,7 +629,8 @@ fn begin_login(
                     username: client.username().to_string(),
                     volume,
                     insecure_tls: insecure,
-                    artist_view: config::artist_view_label(artist_grid),
+                    artist_view: config::view_label(artist_grid),
+                    playlist_view: config::view_label(playlist_grid),
                 };
                 let _ = config::save_config(&saved);
                 let _ = tx.send(UiEvent::LoginOk { client, note });
@@ -955,10 +977,15 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
             }
             match result {
                 Ok(playlists) => {
+                    let images = session.borrow().images.clone();
                     models
                         .playlists
-                        .set_vec(playlists.iter().map(playlist_item).collect::<Vec<_>>());
-                    session.borrow_mut().playlists = playlists;
+                        .set_vec(playlist_items(&playlists, &images));
+                    let mut session = session.borrow_mut();
+                    session.playlists = playlists.clone();
+                    for playlist in &playlists {
+                        request_playlist_cover(&mut session, playlist);
+                    }
                 }
                 Err(message) => ui.set_error(message.into()),
             }
@@ -1537,7 +1564,7 @@ fn request_cover(session: &mut Session, id: &str) {
         client,
         id: id.to_string(),
         generation: session.cover_gen,
-        artist: None,
+        kind: CoverKind::Cover,
     };
     session
         .cover_queue
@@ -1584,7 +1611,7 @@ fn request_artist_image(session: &mut Session, artist: &Artist) {
             client,
             id,
             generation: session.cover_gen,
-            artist: Some(artist.clone()),
+            kind: CoverKind::Artist(artist.clone()),
         });
     session.cover_cv.notify_one();
 }
@@ -1610,6 +1637,42 @@ fn paint(models: &Models, id: &str, image: &slint::Image) {
             }
         }
     }
+    for row in 0..models.playlists.row_count() {
+        if let Some(mut item) = models.playlists.row_data(row) {
+            if item.image_id.as_str() == id {
+                item.cover = image.clone();
+                item.has_cover = true;
+                models.playlists.set_row_data(row, item);
+            }
+        }
+    }
+}
+
+fn request_playlist_cover(session: &mut Session, playlist: &Playlist) {
+    let id = playlist.image_key();
+    if session.images.contains_key(&id) || !session.asked.insert(id.clone()) {
+        return;
+    }
+    let Some(client) = session.client.clone() else {
+        session.asked.remove(&id);
+        return;
+    };
+    let kind = if playlist.cover_art.is_empty() {
+        CoverKind::Mosaic(playlist.id.clone())
+    } else {
+        CoverKind::Cover
+    };
+    session
+        .cover_queue
+        .lock()
+        .expect("file des pochettes")
+        .push_back(CoverJob {
+            client,
+            id,
+            generation: session.cover_gen,
+            kind,
+        });
+    session.cover_cv.notify_one();
 }
 
 fn flush_config(session: &mut Session) {
@@ -1618,7 +1681,8 @@ fn flush_config(session: &mut Session) {
         username: session.username.clone(),
         volume: session.volume,
         insecure_tls: session.insecure,
-        artist_view: config::artist_view_label(session.artist_grid),
+        artist_view: config::view_label(session.artist_grid),
+        playlist_view: config::view_label(session.playlist_grid),
     };
     let _ = config::save_config(&config);
     session.volume_dirty = false;
@@ -1764,17 +1828,75 @@ fn artist_items_art(artists: &[Artist]) -> Vec<ArtistItem> {
     items
 }
 
-fn playlist_item(playlist: &Playlist) -> PlaylistItem {
-    PlaylistItem {
-        id: playlist.id.clone().into(),
-        name: playlist.name.clone().into(),
-        meta: format!(
-            "{} · {}",
-            playback::track_count_label(playlist.song_count),
-            playback::format_duration(playlist.duration)
-        )
-        .into(),
+fn playlist_items(
+    playlists: &[Playlist],
+    images: &HashMap<String, slint::Image>,
+) -> Vec<PlaylistItem> {
+    playlists
+        .iter()
+        .map(|playlist| {
+            let (r, g, b) = covers::tint(&playlist.id);
+            let image_id = playlist.image_key();
+            let mut item = PlaylistItem {
+                id: playlist.id.clone().into(),
+                name: playlist.name.clone().into(),
+                meta: format!(
+                    "{} · {}",
+                    playback::track_count_label(playlist.song_count),
+                    playback::format_duration(playlist.duration)
+                )
+                .into(),
+                owner: playlist.owner.clone().into(),
+                initials: loop_core::models::artist_initials(&playlist.name).into(),
+                image_id: image_id.clone().into(),
+                cover: slint::Image::default(),
+                has_cover: false,
+                tint: slint::Color::from_rgb_u8(r, g, b),
+            };
+            if let Some(image) = images.get(&image_id) {
+                item.cover = image.clone();
+                item.has_cover = true;
+            }
+            item
+        })
+        .collect()
+}
+
+fn playlist_items_art(
+    playlists: &[Playlist],
+    tracks: &HashMap<String, Vec<Track>>,
+) -> Vec<PlaylistItem> {
+    let mut items = playlist_items(playlists, &HashMap::new());
+    for (item, playlist) in items.iter_mut().zip(playlists) {
+        let image = if playlist.cover_art.is_empty() {
+            let songs = tracks.get(&playlist.id).map(Vec::as_slice).unwrap_or(&[]);
+            let mut tiles = Vec::new();
+            let mut seen = HashSet::new();
+            for song in songs {
+                let cover_id = song.cover_id();
+                if cover_id.is_empty() || !seen.insert(cover_id.to_string()) {
+                    continue;
+                }
+                tiles.push(covers::artwork(cover_id));
+                if tiles.len() == 4 {
+                    break;
+                }
+            }
+            if tiles.is_empty() {
+                continue;
+            }
+            if tiles.len() == 1 {
+                tiles.remove(0)
+            } else {
+                covers::mosaic(&tiles)
+            }
+        } else {
+            covers::artwork(&playlist.cover_art)
+        };
+        item.cover = rgba_to_slint(&image);
+        item.has_cover = true;
     }
+    items
 }
 
 fn rgba_to_slint(image: &RgbaImage) -> slint::Image {
@@ -1807,9 +1929,10 @@ fn capture(dir: &Path) -> Result<(), String> {
         albums.iter().map(album_item_art).collect::<Vec<_>>(),
     ));
     let artist_model = Rc::new(VecModel::from(artist_items_art(&artists)));
-    let playlist_model = Rc::new(VecModel::from(
-        playlists.iter().map(playlist_item).collect::<Vec<_>>(),
-    ));
+    let playlist_model = Rc::new(VecModel::from(playlist_items_art(
+        &playlists,
+        &playlist_tracks,
+    )));
     ui.set_albums(album_model.into());
     ui.set_artists(artist_model.into());
     ui.set_playlists(playlist_model.into());
@@ -1863,16 +1986,22 @@ fn capture(dir: &Path) -> Result<(), String> {
                 10 => save_view(&ui_timer, &dir, "05-recherche.png"),
                 11 => {
                     ui_timer.set_search_query("".into());
+                    ui_timer.set_playlist_grid(true);
                     ui_timer.set_page(2);
                     ui_timer.set_page_title("Playlists".into());
                     Ok(())
                 }
                 12 => save_view(&ui_timer, &dir, "06-playlists.png"),
                 13 => {
+                    ui_timer.set_playlist_grid(false);
+                    Ok(())
+                }
+                14 => save_view(&ui_timer, &dir, "06b-playlists-liste.png"),
+                15 => {
                     show_queue_shot(&ui_timer, &demo_playlists, &demo_playlist_tracks);
                     Ok(())
                 }
-                14 => save_view(&ui_timer, &dir, "07-file-attente.png"),
+                16 => save_view(&ui_timer, &dir, "07-file-attente.png"),
                 _ => {
                     let _ = slint::quit_event_loop();
                     Ok(())

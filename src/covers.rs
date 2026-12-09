@@ -67,6 +67,60 @@ pub fn fit_within(image: RgbaImage, max_edge: u32) -> RgbaImage {
     )
 }
 
+/// Mosaïque 2×2 (ou deux moitiés) à partir des premières pochettes d'une playlist.
+pub fn mosaic(tiles: &[RgbaImage]) -> RgbaImage {
+    let size = 300u32;
+    let mut image = RgbaImage::from_pixel(size, size, Rgba([12, 14, 19, 255]));
+    let count = tiles.len().min(4);
+    if count == 0 {
+        return image;
+    }
+    if count == 1 {
+        blit_cover(&mut image, &tiles[0], 0, 0, size, size);
+        return image;
+    }
+    if count == 2 {
+        let half = size / 2;
+        blit_cover(&mut image, &tiles[0], 0, 0, half, size);
+        blit_cover(&mut image, &tiles[1], half, 0, size - half, size);
+        return image;
+    }
+    let half = size / 2;
+    for index in 0..4u32 {
+        let tile = &tiles[(index as usize) % count];
+        let x = (index % 2) * half;
+        let y = (index / 2) * half;
+        blit_cover(&mut image, tile, x, y, half, half);
+    }
+    image
+}
+
+fn blit_cover(dst: &mut RgbaImage, src: &RgbaImage, x: u32, y: u32, width: u32, height: u32) {
+    let (src_w, src_h) = src.dimensions();
+    if src_w == 0 || src_h == 0 || width == 0 || height == 0 {
+        return;
+    }
+    let scale = (width as f32 / src_w as f32).max(height as f32 / src_h as f32);
+    let resized_w = ((src_w as f32) * scale).round().max(1.0) as u32;
+    let resized_h = ((src_h as f32) * scale).round().max(1.0) as u32;
+    let resized = image::imageops::resize(
+        src,
+        resized_w,
+        resized_h,
+        image::imageops::FilterType::Triangle,
+    );
+    let (resized_w, resized_h) = resized.dimensions();
+    let origin_x = resized_w.saturating_sub(width) / 2;
+    let origin_y = resized_h.saturating_sub(height) / 2;
+    for dy in 0..height {
+        for dx in 0..width {
+            let sx = (origin_x + dx).min(resized_w - 1);
+            let sy = (origin_y + dy).min(resized_h - 1);
+            dst.put_pixel(x + dx, y + dy, *resized.get_pixel(sx, sy));
+        }
+    }
+}
+
 pub fn tint(seed: &str) -> (u8, u8, u8) {
     let hash = fnv(seed);
     hsl((hash % 360) as f32, 0.55, 0.62)
@@ -207,6 +261,22 @@ mod tests {
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
         let decoded = decode_image(&png).unwrap();
         assert_eq!(decoded.dimensions(), (300, 300));
+    }
+
+    #[test]
+    fn mosaic_keeps_each_tile_in_its_quadrant() {
+        let tiles = [
+            RgbaImage::from_pixel(8, 8, Rgba([10, 0, 0, 255])),
+            RgbaImage::from_pixel(8, 8, Rgba([0, 20, 0, 255])),
+            RgbaImage::from_pixel(8, 8, Rgba([0, 0, 30, 255])),
+            RgbaImage::from_pixel(8, 8, Rgba([40, 0, 0, 255])),
+        ];
+        let image = mosaic(&tiles);
+        assert_eq!(image.dimensions(), (300, 300));
+        assert_eq!(image.get_pixel(20, 20).0[0], 10);
+        assert_eq!(image.get_pixel(280, 20).0[1], 20);
+        assert_eq!(image.get_pixel(20, 280).0[2], 30);
+        assert_eq!(image.get_pixel(280, 280).0[0], 40);
     }
 
     #[test]

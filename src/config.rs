@@ -18,23 +18,26 @@ pub struct Config {
     #[serde(default)]
     pub insecure_tls: bool,
     /// `grid` (pochettes) ou `list`. Toute autre valeur revient à la grille.
-    #[serde(default = "default_artist_view")]
+    #[serde(default = "default_view")]
     pub artist_view: String,
+    /// Même convention que `artist_view`, pour la page Playlists.
+    #[serde(default = "default_view")]
+    pub playlist_view: String,
 }
 
 fn default_volume() -> f32 {
     0.85
 }
 
-fn default_artist_view() -> String {
+fn default_view() -> String {
     "grid".into()
 }
 
-pub fn artist_view_is_grid(value: &str) -> bool {
+pub fn view_is_grid(value: &str) -> bool {
     !value.eq_ignore_ascii_case("list")
 }
 
-pub fn artist_view_label(grid: bool) -> String {
+pub fn view_label(grid: bool) -> String {
     if grid {
         "grid".into()
     } else {
@@ -49,7 +52,8 @@ impl Default for Config {
             username: String::new(),
             volume: default_volume(),
             insecure_tls: false,
-            artist_view: default_artist_view(),
+            artist_view: default_view(),
+            playlist_view: default_view(),
         }
     }
 }
@@ -159,6 +163,7 @@ mod tests {
             volume: 0.4,
             insecure_tls: true,
             artist_view: "list".into(),
+            playlist_view: "list".into(),
         };
         save_config_file(&path, &config).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
@@ -174,14 +179,17 @@ mod tests {
         assert!(!text.contains("sesame"));
         assert!(text.contains("insecure_tls"));
         assert!(text.contains("artist_view"));
+        assert!(text.contains("playlist_view"));
         let loaded = load_config_file(&path).unwrap();
         assert_eq!(loaded, config);
-        assert!(!artist_view_is_grid(&loaded.artist_view));
+        assert!(!view_is_grid(&loaded.artist_view));
+        assert!(!view_is_grid(&loaded.playlist_view));
         let legacy = toml::from_str::<Config>(
             "server_url = \"http://x\"\nusername = \"a\"\nvolume = 0.5\ninsecure_tls = false\n",
         )
         .unwrap();
-        assert!(artist_view_is_grid(&legacy.artist_view));
+        assert!(view_is_grid(&legacy.artist_view));
+        assert!(view_is_grid(&legacy.playlist_view));
         let _ = fs::remove_dir_all(&dir);
     }
 }

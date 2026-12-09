@@ -448,6 +448,7 @@ fn playlist_with_entries(playlist: &Playlist, songs: &[Track]) -> Value {
         "songCount": playlist.song_count,
         "duration": playlist.duration,
         "coverArt": playlist.cover_art,
+        "owner": playlist.owner,
         "entry": songs,
     })
 }
@@ -610,12 +611,14 @@ fn demo_library() -> Library {
         "Soirée calme",
         &["al-nuit-t1", "al-bois-t2", "al-maree-t1", "al-basse-t1"],
     );
-    let focus = playlist_from(
+    let mut focus = playlist_from(
         &tracks,
         "pl-focus",
         "Focus",
         &["al-cartes-t1", "al-latitude-t2", "al-orage-t3", "al-sel-t2"],
     );
+    // Pas de coverArt : le client compose une mosaïque des pochettes des titres.
+    focus.0.cover_art.clear();
     let mut playlist_tracks = HashMap::new();
     playlist_tracks.insert(calm.0.id.clone(), calm.1.clone());
     playlist_tracks.insert(focus.0.id.clone(), focus.1.clone());
@@ -662,6 +665,7 @@ fn playlist_from(
             .first()
             .map(|song| song.cover_art.clone())
             .unwrap_or_default(),
+        owner: DEMO_USER.into(),
     };
     (playlist, songs)
 }
@@ -718,6 +722,21 @@ mod tests {
         assert_eq!(playlists.len(), 2);
         let playlist = client.playlist(&playlists[0].id).unwrap();
         assert!(!playlist.songs.is_empty());
+        let calm = playlists
+            .iter()
+            .find(|playlist| playlist.name == "Soirée calme")
+            .unwrap();
+        assert_eq!(calm.owner, DEMO_USER);
+        assert!(!calm.cover_art.is_empty());
+        let calm_cover = client.playlist_cover(calm).unwrap();
+        assert!(calm_cover.starts_with(b"\x89PNG"));
+        let focus = playlists
+            .iter()
+            .find(|playlist| playlist.cover_art.is_empty())
+            .unwrap();
+        let mosaic = client.playlist_cover(focus).unwrap();
+        assert!(mosaic.starts_with(b"\x89PNG"));
+        assert_ne!(mosaic, calm_cover);
         let cover = client.cover(&albums[0].id, 120).unwrap();
         assert!(cover.starts_with(b"\x89PNG"));
         let clara = artists
