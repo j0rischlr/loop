@@ -17,6 +17,14 @@ export struct TrackItem {
     album: string,
     duration: string,
     number: string,
+    genre: string,
+    year: string,
+    tech: string,
+    starred: bool,
+    image-id: string,
+    cover: image,
+    has-cover: bool,
+    tint: color,
 }
 
 export struct ArtistItem {
@@ -552,6 +560,161 @@ component VectorIcon inherits Path {
     stroke-line-join: round;
 }
 
+component ActionPill inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> primary: false;
+    in property <bool> filled: false;
+    callback clicked();
+
+    height: root.primary ? 44px : 36px;
+    border-radius: self.height / 2;
+    background: root.primary ? (area.pressed ? #6d5eeb : (area.has-hover ? #9d90ff : #8b7cff)) : (area.pressed ? #161a24 : (area.has-hover ? #222838 : transparent));
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.primary ? transparent : (area.has-hover ? #8b7cff : #3a4258);
+    animate background { duration: 120ms; easing: ease; }
+    animate border-color { duration: 120ms; easing: ease; }
+    drop-shadow-blur: root.primary && area.has-hover ? 16px : 0px;
+    drop-shadow-color: #8b7cff55;
+    drop-shadow-offset-y: root.primary ? 2px : 0px;
+
+    HorizontalLayout {
+        padding-left: root.primary ? 16px : 12px;
+        padding-right: root.primary ? 18px : 14px;
+        spacing: 8px;
+        alignment: center;
+        VectorIcon {
+            width: 15px;
+            height: 15px;
+            commands: root.icon;
+            ink: root.primary ? #0c0e13 : #f4f6fb;
+            filled: root.filled;
+        }
+        Text {
+            text: root.label;
+            color: root.primary ? #0c0e13 : #f4f6fb;
+            font-size: root.primary ? 15px : 13px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component DetailTrack inherits Rectangle {
+    in property <TrackItem> track;
+    in property <bool> active;
+    in property <bool> narrow;
+    callback clicked();
+
+    height: root.track.tech == "" ? 56px : 68px;
+    border-radius: 10px;
+    background: root.active ? #241f45 : (area.has-hover ? #1c2230 : transparent);
+    animate background { duration: 120ms; easing: ease; }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Text {
+            text: root.track.number;
+            width: 28px;
+            color: root.active ? #c4b8ff : #8d95a8;
+            font-size: 13px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        CoverArt {
+            width: 36px;
+            height: 36px;
+            radius: 6px;
+            mark-size: 11px;
+            cover: root.track.cover;
+            has-cover: root.track.has-cover;
+            tint: root.track.tint;
+            mark: "";
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 6px;
+                if root.track.starred: Text {
+                    text: "★";
+                    color: #c4b8ff;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 0;
+                }
+                Text {
+                    text: root.track.title;
+                    color: root.active ? #ffffff : #f4f6fb;
+                    font-size: 14px;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: root.track.artist;
+                color: #9aa3b8;
+                font-size: 12px;
+                overflow: elide;
+            }
+            if root.track.tech != "": Text {
+                text: root.track.tech;
+                color: #667086;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.track.duration;
+            width: 56px;
+            color: #9aa3b8;
+            font-size: 13px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        if !root.narrow: Text {
+            text: root.track.album;
+            width: 150px;
+            color: #c9d0e0;
+            font-size: 13px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if !root.narrow: Text {
+            text: root.track.genre;
+            width: 88px;
+            color: #9aa3b8;
+            font-size: 13px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if !root.narrow: Text {
+            text: root.track.year;
+            width: 48px;
+            color: #9aa3b8;
+            font-size: 13px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component PlayerIcon inherits Rectangle {
     in property <string> icon;
     in property <bool> active: false;
@@ -797,8 +960,16 @@ export component AppWindow inherits Window {
     in-out property <[TrackItem]> search-tracks: [];
     in-out property <[TrackItem]> queue: [];
 
+    in-out property <string> detail-kind: "";
     in-out property <string> detail-title: "";
     in-out property <string> detail-subtitle: "";
+    in-out property <string> detail-facts: "";
+    in-out property <string> detail-extra: "";
+    in-out property <string> detail-comment: "";
+    in-out property <string> detail-mark: "";
+    in-out property <string> detail-sort-label: "Ordre";
+    in-out property <string> detail-filter: "";
+    in-out property <string> detail-note: "";
     in-out property <image> detail-cover;
     in-out property <bool> detail-has-cover: false;
     in-out property <color> detail-tint: #8b7cff;
@@ -838,6 +1009,10 @@ export component AppWindow inherits Window {
     callback open-artist(string);
     callback open-playlist(string);
     callback play-tracks(int);
+    callback detail-sort();
+    callback detail-filter-changed(string);
+    callback detail-refresh();
+    callback detail-edit();
     callback play-album(string);
     callback play-track(int);
     callback play-queue(int);
@@ -1127,6 +1302,29 @@ export component AppWindow inherits Window {
                             spacing: 16px;
                             alignment: stretch;
                             cross-axis-alignment: center;
+                            if root.page == 5 || root.page == 6: Rectangle {
+                                width: 36px;
+                                height: 36px;
+                                border-radius: 10px;
+                                accessible-role: button;
+                                accessible-label: "Retour";
+                                background: back-area.pressed ? #161a24 : (back-area.has-hover ? #222838 : transparent);
+                                border-width: 1px;
+                                border-color: back-area.has-hover ? #3a4258 : transparent;
+                                animate background { duration: 120ms; easing: ease; }
+                                VectorIcon {
+                                    width: 18px;
+                                    height: 18px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    commands: "M 15 18 L 9 12 L 15 6";
+                                    ink: #f4f6fb;
+                                }
+                                back-area := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.back(); }
+                                }
+                            }
                             VerticalLayout {
                                 alignment: center;
                                 Text {
@@ -1248,19 +1446,65 @@ export component AppWindow inherits Window {
                             property <length> cell-h: 236px;
                             property <int> columns: max(2, floor((self.width - 36px) / cell-w));
                             property <float> rows: ceil(max(root.albums.length, 1) * 1.0 / max(columns, 1));
-                            content-height: rows * cell-h + (root.has-more ? 64px : 24px);
+                            property <length> head: root.page == 6 ? 156px : 0px;
+                            content-height: head + rows * cell-h + (root.has-more ? 64px : 24px);
                             content-width: self.width;
+
+                            if root.page == 6: Rectangle {
+                                x: 24px;
+                                y: 8px;
+                                width: parent.width - 48px;
+                                height: 140px;
+                                HorizontalLayout {
+                                    spacing: 18px;
+                                    alignment: start;
+                                    CoverArt {
+                                        width: 112px;
+                                        height: 112px;
+                                        radius: 56px;
+                                        mark-size: 28px;
+                                        cover: root.detail-cover;
+                                        has-cover: root.detail-has-cover;
+                                        tint: root.detail-tint;
+                                        mark: root.detail-mark;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 4px;
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: root.detail-kind;
+                                            color: #8b7cff;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            letter-spacing: 1.2px;
+                                        }
+                                        Text {
+                                            text: root.detail-title;
+                                            color: #f4f6fb;
+                                            font-size: root.compact ? 26px : 34px;
+                                            font-weight: 700;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: root.detail-subtitle;
+                                            color: #9aa3b8;
+                                            font-size: 14px;
+                                        }
+                                    }
+                                }
+                            }
 
                             if root.albums.length == 0: Text {
                                 x: 28px;
-                                y: 12px;
+                                y: parent.head + 12px;
                                 text: "Aucun album pour le moment.";
                                 color: #8d95a8;
                             }
 
                             for album[i] in root.albums: AlbumCard {
                                 x: 24px + mod(i, parent.columns) * parent.cell-w;
-                                y: floor(i * 1.0 / max(parent.columns, 1)) * parent.cell-h;
+                                y: parent.head + floor(i * 1.0 / max(parent.columns, 1)) * parent.cell-h;
                                 width: 164px;
                                 height: 220px;
                                 album: album;
@@ -1270,7 +1514,7 @@ export component AppWindow inherits Window {
 
                             if root.has-more && root.page == 0: Chip {
                                 x: 24px;
-                                y: parent.rows * parent.cell-h;
+                                y: parent.head + parent.rows * parent.cell-h;
                                 width: 160px;
                                 label: "Charger plus";
                                 clicked => { root.load-more(); }
@@ -1443,53 +1687,203 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        if root.page == 5: VerticalLayout {
-                            padding-top: 8px;
-                            padding-right: 24px;
-                            padding-bottom: 12px;
-                            padding-left: 24px;
-                            spacing: 16px;
+                        if root.page == 5: sheet := VerticalLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding-top: 6px;
+                            padding-right: 28px;
+                            padding-bottom: 8px;
+                            padding-left: 28px;
+                            spacing: 12px;
+                            property <string> icon-play: "M 8 5 L 19 12 L 8 19 Z";
+                            property <string> icon-shuffle: "M 18 14 L 22 18 L 18 22 M 18 2 L 22 6 L 18 10 M 2 18 h 1.973 a 4 4 0 0 0 3.3 -1.7 l 5.454 -8.6 a 4 4 0 0 1 3.3 -1.7 H 22 M 2 6 h 1.972 a 4 4 0 0 1 3.6 2.2 M 22 18 h -6.041 a 4 4 0 0 1 -3.3 -1.8 l -0.359 -0.45";
+                            property <string> icon-next: "M 6 5 L 14 12 L 6 19 Z M 16 5 V 19";
+                            property <string> icon-add: "M 12 5 V 19 M 5 12 H 19";
+                            property <length> cover-side: root.compact ? 132px : 220px;
+
                             HorizontalLayout {
-                                spacing: 18px;
+                                spacing: 22px;
+                                cross-axis-alignment: start;
                                 CoverArt {
-                                    width: 180px;
-                                    height: 180px;
+                                    width: sheet.cover-side;
+                                    height: sheet.cover-side;
+                                    radius: 16px;
+                                    mark-size: root.compact ? 28px : 42px;
                                     cover: root.detail-cover;
                                     has-cover: root.detail-has-cover;
                                     tint: root.detail-tint;
-                                    mark: root.detail-title;
-                                    radius: 18px;
+                                    mark: root.detail-mark;
                                 }
                                 VerticalLayout {
-                                    alignment: center;
-                                    spacing: 8px;
                                     horizontal-stretch: 1;
+                                    spacing: 4px;
+                                    alignment: start;
+                                    Text {
+                                        text: root.detail-kind;
+                                        color: #8b7cff;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        letter-spacing: 1.4px;
+                                    }
                                     Text {
                                         text: root.detail-title;
                                         color: #f4f6fb;
-                                        font-size: 28px;
+                                        font-size: root.compact ? 28px : 40px;
                                         font-weight: 700;
                                         wrap: word-wrap;
                                     }
-                                    Text {
+                                    if root.detail-subtitle != "": Text {
                                         text: root.detail-subtitle;
-                                        color: #9aa3b8;
-                                        font-size: 14px;
+                                        color: #d5dbe8;
+                                        font-size: 15px;
                                         wrap: word-wrap;
                                     }
-                                    HorizontalLayout {
+                                    if root.detail-facts != "": Text {
+                                        text: root.detail-facts;
+                                        color: #9aa3b8;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.detail-extra != "": Text {
+                                        text: root.detail-extra;
+                                        color: #7e8798;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.detail-comment != "": Text {
+                                        text: root.detail-comment;
+                                        color: #c9d0e0;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                    }
+                                    if !root.compact: HorizontalLayout {
+                                        spacing: 8px;
+                                        padding-top: 10px;
+                                        alignment: start;
+                                        ActionPill { primary: true; filled: true; label: "Lecture"; icon: sheet.icon-play; clicked => { root.play-tracks(0); } }
+                                        ActionPill { label: "Aléatoire"; icon: sheet.icon-shuffle; clicked => { root.play-tracks(-1); } }
+                                        ActionPill { label: "Lire ensuite"; icon: sheet.icon-next; clicked => { root.play-tracks(-2); } }
+                                        ActionPill { label: "Ajouter à la file"; icon: sheet.icon-add; clicked => { root.play-tracks(-3); } }
+                                    }
+                                    if root.compact: VerticalLayout {
                                         spacing: 8px;
                                         padding-top: 8px;
-                                        Chip { label: "Tout lire"; active: true; clicked => { root.play-tracks(0); } }
-                                        Chip { label: "Mélanger"; clicked => { root.play-tracks(-1); } }
-                                        Chip { label: "Retour"; clicked => { root.back(); } }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            ActionPill { primary: true; filled: true; label: "Lecture"; icon: sheet.icon-play; clicked => { root.play-tracks(0); } }
+                                            ActionPill { label: "Aléatoire"; icon: sheet.icon-shuffle; clicked => { root.play-tracks(-1); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            ActionPill { label: "Lire ensuite"; icon: sheet.icon-next; clicked => { root.play-tracks(-2); } }
+                                            ActionPill { label: "Ajouter à la file"; icon: sheet.icon-add; clicked => { root.play-tracks(-3); } }
+                                        }
                                     }
                                 }
                             }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                Chip { label: "Tri · " + root.detail-sort-label; clicked => { root.detail-sort(); } }
+                                Text {
+                                    text: "Filtre";
+                                    color: #8d95a8;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    width: root.compact ? 120px : 180px;
+                                    height: 36px;
+                                    border-radius: 10px;
+                                    background: #161a24;
+                                    border-width: 1px;
+                                    border-color: detail-filter.has-focus ? #8b7cff : #2c3348;
+                                    animate border-color { duration: 140ms; }
+                                    detail-filter := TextInput {
+                                        x: 10px;
+                                        y: (parent.height - self.height) / 2;
+                                        width: parent.width - 20px;
+                                        text: root.detail-filter;
+                                        font-size: 13px;
+                                        color: #f4f6fb;
+                                        single-line: true;
+                                        edited => { root.detail-filter-changed(self.text); }
+                                    }
+                                }
+                                Chip { label: "Actualiser"; clicked => { root.detail-refresh(); } }
+                                Rectangle { horizontal-stretch: 1; min-width: 8px; }
+                                if root.detail-note != "": Text {
+                                    text: root.detail-note;
+                                    color: #9aa3b8;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                Chip { label: "Modifier"; clicked => { root.detail-edit(); } }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                Text {
+                                    text: "#";
+                                    width: 28px;
+                                    color: #667086;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: right;
+                                }
+                                Rectangle { width: 36px; }
+                                Text {
+                                    text: "TITRE";
+                                    color: #667086;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: "DURÉE";
+                                    width: 56px;
+                                    color: #667086;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: right;
+                                }
+                                if !root.compact: Text {
+                                    text: "ALBUM";
+                                    width: 150px;
+                                    color: #667086;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                if !root.compact: Text {
+                                    text: "GENRE";
+                                    width: 88px;
+                                    color: #667086;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                if !root.compact: Text {
+                                    text: "ANNÉE";
+                                    width: 48px;
+                                    color: #667086;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: right;
+                                }
+                            }
+                            Rectangle { height: 1px; background: #262c3c; }
+
                             ListView {
                                 vertical-stretch: 1;
-                                for track[i] in root.tracks: TrackRow {
+                                for track[i] in root.tracks: DetailTrack {
                                     track: track;
+                                    narrow: root.compact;
                                     active: track.id == root.current-id;
                                     clicked => { root.play-track(i); }
                                 }

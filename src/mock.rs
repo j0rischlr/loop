@@ -579,8 +579,15 @@ fn demo_library() -> Library {
                     cover_art: spec.0.to_string(),
                     track: (track_index + 1) as u32,
                     duration,
-                    suffix: "wav".into(),
-                    content_type: "audio/wav".into(),
+                    suffix: "mp3".into(),
+                    content_type: "audio/mpeg".into(),
+                    year: spec.4,
+                    genre: spec.5.into(),
+                    bit_rate: 320,
+                    play_count: (track_index as u64 + 1) * 2,
+                    starred: String::new(),
+                    disc_number: 1,
+                    artists: Vec::new(),
                 }
             })
             .collect::<Vec<_>>();
@@ -595,8 +602,35 @@ fn demo_library() -> Library {
             duration,
             year: spec.4,
             genre: spec.5.into(),
+            play_count: 0,
+            created: String::new(),
+            comment: String::new(),
+            starred: String::new(),
+            record_labels: Vec::new(),
         });
         tracks.insert(spec.0.to_string(), songs);
+    }
+    if let Some(songs) = tracks.get_mut("al-maree") {
+        for (index, song) in songs.iter_mut().enumerate() {
+            song.bit_rate = if index == 0 { 896 } else { 320 };
+            song.suffix = if index == 0 {
+                "flac".into()
+            } else {
+                "mp3".into()
+            };
+            if index == 0 {
+                song.artists = vec!["Les Rives".into(), "Clara Lune".into()];
+                song.starred = "2024-01-02".into();
+                song.play_count = 18;
+            }
+        }
+    }
+    if let Some(album) = albums.iter_mut().find(|album| album.id == "al-maree") {
+        album.comment = "Cinq pièces au bord de l'eau.".into();
+        album.play_count = 48;
+        album.created = "2023-06-12T10:00:00Z".into();
+        album.starred = "2024-03-01".into();
+        album.record_labels = vec!["Brume".into()];
     }
     let artists = vec![
         artist("ar-clara", "Clara Lune", 2),
@@ -605,12 +639,17 @@ fn demo_library() -> Library {
         artist("ar-mina", "Mina Sol", 1),
         artist("ar-oree", "Orée", 1),
     ];
-    let calm = playlist_from(
+    let mut calm = playlist_from(
         &tracks,
         "pl-calme",
         "Soirée calme",
         &["al-nuit-t1", "al-bois-t2", "al-maree-t1", "al-basse-t1"],
     );
+    calm.0.comment = "Pour les soirs trop lumineux.".into();
+    calm.0.public = Some(true);
+    calm.0.created = "2024-02-01T18:00:00Z".into();
+    calm.0.changed = "2024-11-03T09:30:00Z".into();
+    calm.0.play_count = 12;
     let mut focus = playlist_from(
         &tracks,
         "pl-focus",
@@ -619,6 +658,9 @@ fn demo_library() -> Library {
     );
     // Pas de coverArt : le client compose une mosaïque des pochettes des titres.
     focus.0.cover_art.clear();
+    focus.0.public = Some(false);
+    focus.0.comment = "Quatre morceaux pour travailler.".into();
+    focus.0.created = "2024-08-19T08:00:00Z".into();
     let mut playlist_tracks = HashMap::new();
     playlist_tracks.insert(calm.0.id.clone(), calm.1.clone());
     playlist_tracks.insert(focus.0.id.clone(), focus.1.clone());
@@ -666,6 +708,11 @@ fn playlist_from(
             .map(|song| song.cover_art.clone())
             .unwrap_or_default(),
         owner: DEMO_USER.into(),
+        comment: String::new(),
+        public: None,
+        created: String::new(),
+        changed: String::new(),
+        play_count: 0,
     };
     (playlist, songs)
 }

@@ -1,4 +1,6 @@
+use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +21,16 @@ pub struct Album {
     pub year: i32,
     #[serde(default)]
     pub genre: String,
+    #[serde(default)]
+    pub play_count: u64,
+    #[serde(default)]
+    pub created: String,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default)]
+    pub starred: String,
+    #[serde(default, deserialize_with = "string_list")]
+    pub record_labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -103,6 +115,21 @@ pub struct Track {
     pub suffix: String,
     #[serde(default)]
     pub content_type: String,
+    #[serde(default)]
+    pub year: i32,
+    #[serde(default)]
+    pub genre: String,
+    #[serde(default)]
+    pub bit_rate: u32,
+    #[serde(default)]
+    pub play_count: u64,
+    #[serde(default)]
+    pub starred: String,
+    #[serde(default)]
+    pub disc_number: u32,
+    /// Artistes distincts (OpenSubsonic `artists`, ou une liste de noms).
+    #[serde(default, deserialize_with = "string_list")]
+    pub artists: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -118,6 +145,16 @@ pub struct Playlist {
     pub cover_art: String,
     #[serde(default)]
     pub owner: String,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default)]
+    pub public: Option<bool>,
+    #[serde(default)]
+    pub created: String,
+    #[serde(default)]
+    pub changed: String,
+    #[serde(default)]
+    pub play_count: u64,
 }
 
 impl Playlist {
@@ -166,7 +203,39 @@ impl Album {
     }
 }
 
+fn string_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(names_from(value))
+}
+
+fn names_from(value: Value) -> Vec<String> {
+    match value {
+        Value::Array(items) => items
+            .into_iter()
+            .filter_map(|item| match item {
+                Value::String(text) => Some(text),
+                Value::Object(map) => map
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                _ => None,
+            })
+            .filter(|text| !text.is_empty())
+            .collect(),
+        Value::String(text) if !text.is_empty() => vec![text],
+        _ => Vec::new(),
+    }
+}
+
 impl Track {
+    pub fn artists_label(&self) -> String {
+        if self.artists.is_empty() {
+            self.artist.clone()
+        } else {
+            self.artists.join(", ")
+        }
+    }
+
     pub fn cover_id(&self) -> &str {
         if !self.cover_art.is_empty() {
             &self.cover_art

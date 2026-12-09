@@ -100,6 +100,164 @@ pub fn track_count_label(count: u32) -> String {
     }
 }
 
+pub struct DetailCopy {
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+    pub facts: String,
+    pub extra: String,
+    pub comment: String,
+}
+
+pub fn album_header(album: &crate::models::Album) -> DetailCopy {
+    let mut facts = Vec::new();
+    if album.year > 0 {
+        facts.push(album.year.to_string());
+    }
+    if !album.genre.is_empty() {
+        facts.push(album.genre.clone());
+    }
+    facts.push(track_count_label(album.song_count));
+    if album.duration > 0 {
+        facts.push(format_duration(album.duration));
+    }
+    let starred = if album.starred.is_empty() {
+        ""
+    } else {
+        "Favori"
+    };
+    DetailCopy {
+        kind: "ALBUM".into(),
+        title: album.name.clone(),
+        subtitle: album.artist.clone(),
+        facts: join_parts(facts),
+        extra: join_parts(extra_parts(
+            album.play_count,
+            &album.record_labels,
+            &album.created,
+            "",
+            starred,
+            None,
+        )),
+        comment: album.comment.clone(),
+    }
+}
+
+pub fn playlist_header(playlist: &crate::models::Playlist) -> DetailCopy {
+    let mut facts = vec![track_count_label(playlist.song_count)];
+    if playlist.duration > 0 {
+        facts.push(format_duration(playlist.duration));
+    }
+    DetailCopy {
+        kind: "PLAYLIST".into(),
+        title: playlist.name.clone(),
+        subtitle: if playlist.owner.is_empty() {
+            String::new()
+        } else {
+            format!("par {}", playlist.owner)
+        },
+        facts: join_parts(facts),
+        extra: join_parts(extra_parts(
+            playlist.play_count,
+            &[],
+            &playlist.created,
+            &playlist.changed,
+            "",
+            playlist.public,
+        )),
+        comment: playlist.comment.clone(),
+    }
+}
+
+pub fn artist_header(name: &str, album_count: u32) -> DetailCopy {
+    DetailCopy {
+        kind: "ARTISTE".into(),
+        title: name.to_string(),
+        subtitle: if album_count == 1 {
+            "1 album".into()
+        } else {
+            format!("{album_count} albums")
+        },
+        facts: String::new(),
+        extra: String::new(),
+        comment: String::new(),
+    }
+}
+
+/// Ligne technique d'un titre : format, débit, lectures.
+pub fn track_tech(track: &Track) -> String {
+    let mut parts = Vec::new();
+    if !track.suffix.is_empty() {
+        parts.push(track.suffix.to_uppercase());
+    }
+    if track.bit_rate > 0 {
+        parts.push(format!("{} kb/s", track.bit_rate));
+    }
+    if track.play_count > 0 {
+        parts.push(play_count_label(track.play_count));
+    }
+    join_parts(parts)
+}
+
+fn extra_parts(
+    play_count: u64,
+    labels: &[String],
+    created: &str,
+    changed: &str,
+    starred: &str,
+    public: Option<bool>,
+) -> Vec<String> {
+    let mut parts = Vec::new();
+    if play_count > 0 {
+        parts.push(play_count_label(play_count));
+    }
+    if !labels.is_empty() {
+        parts.push(labels.join(", "));
+    }
+    if !created.is_empty() {
+        parts.push(format!("ajouté le {}", short_date(created)));
+    }
+    if !changed.is_empty() && short_date(changed) != short_date(created) {
+        parts.push(format!("modifié le {}", short_date(changed)));
+    }
+    if let Some(public) = public {
+        parts.push(if public {
+            "Publique".into()
+        } else {
+            "Privée".into()
+        });
+    }
+    if !starred.is_empty() {
+        parts.push(starred.to_string());
+    }
+    parts
+}
+
+pub fn play_count_label(count: u64) -> String {
+    if count <= 1 {
+        format!("{count} lecture")
+    } else {
+        format!("{count} lectures")
+    }
+}
+
+fn short_date(value: &str) -> String {
+    let value = value.trim();
+    if value.len() >= 10 && value.as_bytes().get(4) == Some(&b'-') {
+        value[..10].to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn join_parts(parts: Vec<String>) -> String {
+    parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 pub fn album_meta(album: &crate::models::Album) -> String {
     let mut parts = Vec::new();
     if !album.artist.is_empty() {
@@ -135,6 +293,14 @@ pub fn queue_from(tracks: Vec<Track>, start: usize, shuffle: bool) -> (Vec<Track
     queued.push(current);
     queued.extend(rest);
     (queued, 0)
+}
+
+/// Index d'insertion : juste après le titre en cours, ou à la fin de la file.
+pub fn insert_at(len: usize, index: usize, after_current: bool) -> usize {
+    if !after_current || len == 0 {
+        return len;
+    }
+    (index + 1).min(len)
 }
 
 pub fn index_of(tracks: &[Track], id: &str) -> usize {
@@ -196,6 +362,46 @@ mod tests {
         assert_eq!(index, 0);
         assert_eq!(shuffled[0].id, "c");
         assert_eq!(shuffled.len(), 3);
+        assert_eq!(insert_at(4, 1, true), 2);
+        assert_eq!(insert_at(4, 1, false), 4);
+        assert_eq!(insert_at(0, 0, true), 0);
+    }
+
+    #[test]
+    fn headers_keep_only_the_metadata_that_exists() {
+        let album: crate::models::Album = serde_json::from_str(
+            r#"{"id":"a","name":"Marée","artist":"Rives","year":2023,"genre":"Pop","songCount":5,"duration":200,"playCount":48,"comment":"Cinq","recordLabels":[{"name":"Brume"}],"created":"2023-06-12T10:00:00Z","starred":"2024-01-01"}"#,
+        )
+        .unwrap();
+        let header = album_header(&album);
+        assert_eq!(header.kind, "ALBUM");
+        assert_eq!(header.facts, "2023 · Pop · 5 titres · 3:20");
+        assert!(header.extra.contains("48 lectures"));
+        assert!(header.extra.contains("Brume"));
+        assert!(header.extra.contains("ajouté le 2023-06-12"));
+        assert!(header.extra.contains("Favori"));
+        assert_eq!(header.comment, "Cinq");
+
+        let playlist: crate::models::Playlist = serde_json::from_str(
+            r#"{"id":"p","name":"Soirée","songCount":4,"duration":90,"owner":"demo","public":true,"comment":"Calme","created":"2024-02-01","changed":"2024-11-03"}"#,
+        )
+        .unwrap();
+        let header = playlist_header(&playlist);
+        assert_eq!(header.subtitle, "par demo");
+        assert!(header.extra.contains("Publique"));
+        assert!(header.extra.contains("modifié le 2024-11-03"));
+        assert!(!header.extra.contains("0 lecture"));
+
+        let track = Track {
+            artists: vec!["Les Rives".into(), "Clara Lune".into()],
+            artist: "Les Rives".into(),
+            suffix: "flac".into(),
+            bit_rate: 896,
+            play_count: 3,
+            ..sample("t")
+        };
+        assert_eq!(track.artists_label(), "Les Rives, Clara Lune");
+        assert_eq!(track_tech(&track), "FLAC · 896 kb/s · 3 lectures");
     }
 
     fn sample(id: &str) -> Track {
@@ -210,6 +416,13 @@ mod tests {
             duration: 40,
             suffix: "wav".into(),
             content_type: String::new(),
+            year: 0,
+            genre: String::new(),
+            bit_rate: 0,
+            play_count: 0,
+            starred: String::new(),
+            disc_number: 0,
+            artists: Vec::new(),
         }
     }
 }
