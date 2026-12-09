@@ -161,10 +161,39 @@ component Chip inherits Rectangle {
     border-color: root.active ? #8b7cff : #2c3348;
     animate background { duration: 140ms; easing: ease; }
 
+    in property <string> icon: "";
+    in property <bool> filled: false;
+
     HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
         padding-left: 12px;
         padding-right: 12px;
+        spacing: 8px;
         alignment: center;
+        cross-axis-alignment: center;
+        if root.icon != "": Rectangle {
+            width: 18px;
+            height: 18px;
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon;
+                fill: root.filled ? (root.active ? #f4f6fb : #c9d0e0) : transparent;
+                stroke: root.filled ? transparent : (root.active ? #f4f6fb : #c9d0e0);
+                stroke-width: root.filled ? 0px : 2.15px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
         Text {
             text: root.label;
             color: root.active ? #f4f6fb : #c9d0e0;
@@ -568,6 +597,7 @@ component ActionPill inherits Rectangle {
     callback clicked();
 
     height: root.primary ? 44px : 36px;
+    width: (root.primary ? 16px + 18px : 14px + 16px) + 22px + 10px + label-text.preferred-width;
     border-radius: self.height / 2;
     background: root.primary ? (area.pressed ? #6d5eeb : (area.has-hover ? #9d90ff : #8b7cff)) : (area.pressed ? #161a24 : (area.has-hover ? #222838 : transparent));
     border-width: root.primary ? 0px : 1px;
@@ -579,18 +609,29 @@ component ActionPill inherits Rectangle {
     drop-shadow-offset-y: root.primary ? 2px : 0px;
 
     HorizontalLayout {
-        padding-left: root.primary ? 16px : 12px;
-        padding-right: root.primary ? 18px : 14px;
-        spacing: 8px;
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        padding-left: root.primary ? 16px : 14px;
+        padding-right: root.primary ? 18px : 16px;
+        spacing: 10px;
         alignment: center;
-        VectorIcon {
-            width: 15px;
-            height: 15px;
-            commands: root.icon;
-            ink: root.primary ? #0c0e13 : #f4f6fb;
-            filled: root.filled;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            VectorIcon {
+                x: 0px;
+                y: 0px;
+                width: 22px;
+                height: 22px;
+                commands: root.icon;
+                ink: root.primary ? #0c0e13 : #f4f6fb;
+                filled: root.filled;
+            }
         }
-        Text {
+        label-text := Text {
             text: root.label;
             color: root.primary ? #0c0e13 : #f4f6fb;
             font-size: root.primary ? 15px : 13px;
@@ -949,6 +990,7 @@ export component AppWindow inherits Window {
     in-out property <bool> artist-grid: true;
     in-out property <bool> playlist-grid: true;
     in-out property <string> page-title: "Albums";
+    in-out property <int> nav-section: 0;
     in-out property <bool> compact: self.width < 920px;
 
     in-out property <[AlbumItem]> albums: [];
@@ -1275,9 +1317,9 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        NavButton { label: root.compact ? "A" : "Albums"; active: root.page == 0 || root.page == 5 || root.page == 6; clicked => { root.navigate(0); } }
-                        NavButton { label: root.compact ? "Ar" : "Artistes"; active: root.page == 1; clicked => { root.navigate(1); } }
-                        NavButton { label: root.compact ? "P" : "Playlists"; active: root.page == 2; clicked => { root.navigate(2); } }
+                        NavButton { label: root.compact ? "A" : "Albums"; active: root.page == 0 || (root.page == 5 && root.nav-section == 0); clicked => { root.navigate(0); } }
+                        NavButton { label: root.compact ? "Ar" : "Artistes"; active: root.page == 1 || root.page == 6 || (root.page == 5 && root.nav-section == 1); clicked => { root.navigate(1); } }
+                        NavButton { label: root.compact ? "P" : "Playlists"; active: root.page == 2 || (root.page == 5 && root.nav-section == 2); clicked => { root.navigate(2); } }
                         NavButton { label: root.compact ? "R" : "Recherche"; active: root.page == 3; clicked => { root.navigate(3); } }
                         NavButton { label: root.compact ? "F" : "File"; active: root.page == 4; clicked => { root.navigate(4); } }
                         Rectangle { vertical-stretch: 1; }
@@ -1327,7 +1369,7 @@ export component AppWindow inherits Window {
                             }
                             VerticalLayout {
                                 alignment: center;
-                                Text {
+                                if root.page != 5 && root.page != 6: Text {
                                     text: root.page-title;
                                     color: #f4f6fb;
                                     font-size: 22px;
@@ -1399,10 +1441,28 @@ export component AppWindow inherits Window {
                                             search.focus();
                                         }
                                     }
-                                    search := TextInput {
+                                    VectorIcon {
                                         x: 12px;
                                         y: (parent.height - self.height) / 2;
-                                        width: parent.width - 24px;
+                                        width: 18px;
+                                        height: 18px;
+                                        commands: "M 11 19 a 8 8 0 1 1 0 -16 a 8 8 0 0 1 0 16 M 21 21 L 16.7 16.7";
+                                        ink: #8d95a8;
+                                    }
+                                    if root.search-query == "" && !search.has-focus: Text {
+                                        x: 38px;
+                                        y: 0px;
+                                        width: parent.width - 50px;
+                                        height: 100%;
+                                        text: "Rechercher…";
+                                        color: #667086;
+                                        font-size: 14px;
+                                        vertical-alignment: center;
+                                    }
+                                    search := TextInput {
+                                        x: 38px;
+                                        y: (parent.height - self.height) / 2;
+                                        width: parent.width - 50px;
                                         text <=> root.search-query;
                                         font-size: 14px;
                                         color: #f4f6fb;
@@ -1695,10 +1755,13 @@ export component AppWindow inherits Window {
                             padding-bottom: 8px;
                             padding-left: 28px;
                             spacing: 12px;
-                            property <string> icon-play: "M 8 5 L 19 12 L 8 19 Z";
+                            property <string> icon-play: "M 4 2 L 22 12 L 4 22 Z";
                             property <string> icon-shuffle: "M 18 14 L 22 18 L 18 22 M 18 2 L 22 6 L 18 10 M 2 18 h 1.973 a 4 4 0 0 0 3.3 -1.7 l 5.454 -8.6 a 4 4 0 0 1 3.3 -1.7 H 22 M 2 6 h 1.972 a 4 4 0 0 1 3.6 2.2 M 22 18 h -6.041 a 4 4 0 0 1 -3.3 -1.8 l -0.359 -0.45";
-                            property <string> icon-next: "M 6 5 L 14 12 L 6 19 Z M 16 5 V 19";
+                            property <string> icon-next: "M 5 5 L 14 12 L 5 19 Z M 16 5 V 19";
                             property <string> icon-add: "M 12 5 V 19 M 5 12 H 19";
+                            property <string> icon-sort: "M 3 6 H 21 M 6 12 H 18 M 10 18 H 14";
+                            property <string> icon-refresh: "M 21 12 a 9 9 0 0 1 -15 6.7 L 3 16 M 3 21 V 16 H 8 M 3 12 a 9 9 0 0 1 15 -6.7 L 21 8 M 21 3 V 8 H 16";
+                            property <string> icon-edit: "M 12 20 H 21 M 16.5 3.5 a 2.1 2.1 0 0 1 3 3 L 7 19 L 3 20 L 4 16 Z";
                             property <length> cover-side: root.compact ? 132px : 220px;
 
                             HorizontalLayout {
@@ -1785,7 +1848,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 8px;
                                 cross-axis-alignment: center;
-                                Chip { label: "Tri · " + root.detail-sort-label; clicked => { root.detail-sort(); } }
+                                Chip { label: "Tri · " + root.detail-sort-label; icon: sheet.icon-sort; clicked => { root.detail-sort(); } }
                                 Text {
                                     text: "Filtre";
                                     color: #8d95a8;
@@ -1811,7 +1874,7 @@ export component AppWindow inherits Window {
                                         edited => { root.detail-filter-changed(self.text); }
                                     }
                                 }
-                                Chip { label: "Actualiser"; clicked => { root.detail-refresh(); } }
+                                Chip { label: "Actualiser"; icon: sheet.icon-refresh; clicked => { root.detail-refresh(); } }
                                 Rectangle { horizontal-stretch: 1; min-width: 8px; }
                                 if root.detail-note != "": Text {
                                     text: root.detail-note;
@@ -1820,7 +1883,7 @@ export component AppWindow inherits Window {
                                     overflow: elide;
                                     vertical-alignment: center;
                                 }
-                                Chip { label: "Modifier"; clicked => { root.detail-edit(); } }
+                                Chip { label: "Modifier"; icon: sheet.icon-edit; clicked => { root.detail-edit(); } }
                             }
 
                             HorizontalLayout {

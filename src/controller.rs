@@ -1227,6 +1227,12 @@ fn publish_header(ui: &AppWindow, copy: &playback::DetailCopy) {
     ui.set_detail_comment(copy.comment.clone().into());
     ui.set_detail_mark(loop_core::models::artist_initials(&copy.title).into());
     ui.set_detail_note("".into());
+    let section = match copy.kind.as_str() {
+        "PLAYLIST" => 2,
+        "ARTISTE" => 1,
+        _ => 0,
+    };
+    ui.set_nav_section(section);
 }
 
 struct DetailOpen {
@@ -2190,6 +2196,7 @@ fn capture(dir: &Path) -> Result<(), String> {
     ui.set_queue(Rc::new(VecModel::from(Vec::<TrackItem>::new())).into());
 
     let demo_albums = Rc::new(albums);
+    let demo_artists = Rc::new(artists);
     let demo_tracks = Rc::new(tracks);
     let demo_playlists = Rc::new(playlists);
     let demo_playlist_tracks = Rc::new(playlist_tracks);
@@ -2254,6 +2261,11 @@ fn capture(dir: &Path) -> Result<(), String> {
                     Ok(())
                 }
                 18 => save_view(&ui_timer, &dir, "07-file-attente.png"),
+                19 => {
+                    show_artist_shot(&ui_timer, &demo_albums, &demo_artists);
+                    Ok(())
+                }
+                20 => save_view(&ui_timer, &dir, "08-artiste.png"),
                 _ => {
                     let _ = slint::quit_event_loop();
                     Ok(())
@@ -2308,6 +2320,41 @@ fn show_detail_shot(ui: &AppWindow, albums: &[Album], tracks: &HashMap<String, V
         paint_now(ui, track, 0.22);
         ui.set_current_id(track.id.clone().into());
     }
+}
+
+fn show_artist_shot(ui: &AppWindow, albums: &[Album], artists: &[Artist]) {
+    let Some(artist) = artists
+        .iter()
+        .find(|artist| artist.name == "Clara Lune")
+        .or_else(|| artists.first())
+    else {
+        return;
+    };
+    let own: Vec<Album> = albums
+        .iter()
+        .filter(|album| album.artist == artist.name)
+        .cloned()
+        .collect();
+    let copy = playback::artist_header(artist.name.as_str(), own.len() as u32);
+    publish_header(ui, &copy);
+    ui.set_page(6);
+    ui.set_page_title(artist.name.clone().into());
+    ui.set_has_more(false);
+    let seed = if artist.cover_art.is_empty() {
+        artist.id.as_str()
+    } else {
+        artist.cover_art.as_str()
+    };
+    let (r, g, b) = covers::tint(seed);
+    ui.set_detail_tint(slint::Color::from_rgb_u8(r, g, b));
+    ui.set_detail_cover(rgba_to_slint(&covers::artwork(seed)));
+    ui.set_detail_has_cover(true);
+    ui.set_albums(
+        Rc::new(VecModel::from(
+            own.iter().map(album_item_art).collect::<Vec<_>>(),
+        ))
+        .into(),
+    );
 }
 
 fn show_playlist_shot(
