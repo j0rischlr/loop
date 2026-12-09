@@ -49,6 +49,24 @@ pub fn decode_image(bytes: &[u8]) -> Result<RgbaImage, Error> {
         .map_err(|_| Error::message("Pochette illisible."))
 }
 
+/// Réduit l'image pour que le plus grand côté tienne dans `max_edge`.
+pub fn fit_within(image: RgbaImage, max_edge: u32) -> RgbaImage {
+    let max_edge = max_edge.max(1);
+    let (width, height) = image.dimensions();
+    let longest = width.max(height);
+    if longest <= max_edge || longest == 0 {
+        return image;
+    }
+    let width = (width as u64 * u64::from(max_edge) / u64::from(longest)).max(1) as u32;
+    let height = (height as u64 * u64::from(max_edge) / u64::from(longest)).max(1) as u32;
+    image::imageops::resize(
+        &image,
+        width,
+        height,
+        image::imageops::FilterType::Triangle,
+    )
+}
+
 pub fn tint(seed: &str) -> (u8, u8, u8) {
     let hash = fnv(seed);
     hsl((hash % 360) as f32, 0.55, 0.62)
@@ -189,5 +207,11 @@ mod tests {
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
         let decoded = decode_image(&png).unwrap();
         assert_eq!(decoded.dimensions(), (300, 300));
+    }
+
+    #[test]
+    fn fit_within_shrinks_the_long_edge() {
+        let image = RgbaImage::from_pixel(8, 4, Rgba([1, 2, 3, 255]));
+        assert_eq!(fit_within(image, 4).dimensions(), (4, 2));
     }
 }

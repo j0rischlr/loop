@@ -17,10 +17,29 @@ pub struct Config {
     pub volume: f32,
     #[serde(default)]
     pub insecure_tls: bool,
+    /// `grid` (pochettes) ou `list`. Toute autre valeur revient à la grille.
+    #[serde(default = "default_artist_view")]
+    pub artist_view: String,
 }
 
 fn default_volume() -> f32 {
     0.85
+}
+
+fn default_artist_view() -> String {
+    "grid".into()
+}
+
+pub fn artist_view_is_grid(value: &str) -> bool {
+    !value.eq_ignore_ascii_case("list")
+}
+
+pub fn artist_view_label(grid: bool) -> String {
+    if grid {
+        "grid".into()
+    } else {
+        "list".into()
+    }
 }
 
 impl Default for Config {
@@ -30,6 +49,7 @@ impl Default for Config {
             username: String::new(),
             volume: default_volume(),
             insecure_tls: false,
+            artist_view: default_artist_view(),
         }
     }
 }
@@ -138,6 +158,7 @@ mod tests {
             username: "demo".into(),
             volume: 0.4,
             insecure_tls: true,
+            artist_view: "list".into(),
         };
         save_config_file(&path, &config).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
@@ -152,8 +173,15 @@ mod tests {
         assert!(!text.to_lowercase().contains("password"));
         assert!(!text.contains("sesame"));
         assert!(text.contains("insecure_tls"));
+        assert!(text.contains("artist_view"));
         let loaded = load_config_file(&path).unwrap();
         assert_eq!(loaded, config);
+        assert!(!artist_view_is_grid(&loaded.artist_view));
+        let legacy = toml::from_str::<Config>(
+            "server_url = \"http://x\"\nusername = \"a\"\nvolume = 0.5\ninsecure_tls = false\n",
+        )
+        .unwrap();
+        assert!(artist_view_is_grid(&legacy.artist_view));
         let _ = fs::remove_dir_all(&dir);
     }
 }

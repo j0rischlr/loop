@@ -3,9 +3,10 @@ use std::io::{self, Read};
 use std::time::Duration;
 
 use crate::auth::{normalize_server_url, query_string, random_salt};
+use crate::covers;
 use crate::error::{french_network_error, Error};
 use crate::models::{
-    Album, AlbumDetail, Artist, ArtistDetail, Playlist, PlaylistDetail, SearchResult,
+    Album, AlbumDetail, Artist, ArtistDetail, ArtistInfo, Playlist, PlaylistDetail, SearchResult,
 };
 use crate::parse;
 
@@ -124,6 +125,35 @@ impl SubsonicClient {
         let url = self.endpoint("getCoverArt", &[("id", id), ("size", &size)], false);
         let response = self.http.get(&url).send().map_err(french_network_error)?;
         read_binary(response, "Pochette indisponible.")
+    }
+
+    pub fn artist_info(&self, id: &str) -> Result<ArtistInfo, Error> {
+        let value = self.get_json("getArtistInfo2", &[("id", id)])?;
+        parse::artist_info_value(&value)
+    }
+
+    /// Portrait d'artiste : `coverArt` via getCoverArt, sinon l'URL de getArtistInfo2.
+    /// Le résultat est un PNG dont le grand côté tient dans 480 px.
+    pub fn artist_portrait(&self, artist: &Artist) -> Result<Vec<u8>, Error> {
+        let bytes = self.artist_portrait_bytes(artist)?;
+        let image = covers::decode_image(&bytes)?;
+        covers::encode_png(&covers::fit_within(image, 480))
+    }
+
+    fn artist_portrait_bytes(&self, artist: &Artist) -> Result<Vec<u8>, Error> {
+        if !artist.cover_art.is_empty() {
+            if let Ok(bytes) = self.cover(&artist.cover_art, 480) {
+                if covers::decode_image(&bytes).is_ok() {
+                    return Ok(bytes);
+                }
+            }
+        }
+        let info = self.artist_info(&artist.id)?;
+        let Some(url) = info.image_url() else {
+            return Err(Error::message("Portrait indisponible."));
+        };
+        let response = self.http.get(url).send().map_err(french_network_error)?;
+        read_binary(response, "Portrait indisponible.")
     }
 
     pub fn stream_url(&self, id: &str) -> String {

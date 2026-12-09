@@ -62,6 +62,7 @@ impl MockServer {
         let stop_flag = stop.clone();
         let scrobbles_flag = scrobbles.clone();
         let queries_flag = queries.clone();
+        let public_base = format!("http://127.0.0.1:{port}");
         let join = thread::spawn(move || {
             while !stop_flag.load(Ordering::SeqCst) {
                 match server.recv_timeout(Duration::from_millis(80)) {
@@ -69,7 +70,10 @@ impl MockServer {
                         let library = library.clone();
                         let scrobbles = scrobbles_flag.clone();
                         let queries = queries_flag.clone();
-                        thread::spawn(move || dispatch(request, &library, &scrobbles, &queries));
+                        let public_base = public_base.clone();
+                        thread::spawn(move || {
+                            dispatch(request, &library, &scrobbles, &queries, &public_base)
+                        });
                     }
                     Ok(None) => {}
                     Err(err)
@@ -123,11 +127,13 @@ pub fn serve_forever(port: u16) -> Result<(), Error> {
     let library = Arc::new(demo_library());
     let scrobbles = Arc::new(Mutex::new(Vec::new()));
     let queries = Arc::new(Mutex::new(Vec::new()));
+    let public_base = format!("http://{addr}");
     for request in server.incoming_requests() {
         let library = library.clone();
         let scrobbles = scrobbles.clone();
         let queries = queries.clone();
-        thread::spawn(move || dispatch(request, &library, &scrobbles, &queries));
+        let public_base = public_base.clone();
+        thread::spawn(move || dispatch(request, &library, &scrobbles, &queries, &public_base));
     }
     Ok(())
 }
@@ -137,11 +143,22 @@ fn dispatch(
     library: &Library,
     scrobbles: &Mutex<Vec<Scrobble>>,
     queries: &Mutex<Vec<String>>,
+    public_base: &str,
 ) {
     let url = request.url().to_string();
     let (path, query) = split_query(&url);
     if let Ok(mut guard) = queries.lock() {
         guard.push(url);
+    }
+    if let Some(id) = portrait_id(&path) {
+        let bytes = encode_png(&artwork(id)).unwrap_or_default();
+        let header = Header::from_bytes(b"Content-Type", b"image/png").expect("entête");
+        let _ = request.respond(
+            Response::from_data(bytes)
+                .with_status_code(StatusCode(200))
+                .with_header(header),
+        );
+        return;
     }
     let response = if !authorized(&query) {
         json_bytes(json!({
@@ -152,7 +169,7 @@ fn dispatch(
             }
         }))
     } else {
-        route(&path, &query, library, scrobbles)
+        route(&path, &query, library, scrobbles, public_base)
     };
     let content_type =
         if path.contains("stream.view") && authorized(&query) && response.starts_with(b"RIFF") {
@@ -178,6 +195,7 @@ fn route(
     query: &HashMap<String, String>,
     library: &Library,
     scrobbles: &Mutex<Vec<Scrobble>>,
+    public_base: &str,
 ) -> Vec<u8> {
     match path {
         "/rest/ping.view" => ok(json!({})),
@@ -282,6 +300,21 @@ fn route(
             let id = query.get("id").cloned().unwrap_or_else(|| "loop".into());
             encode_png(&artwork(&id)).unwrap_or_else(|_| missing())
         }
+        "/rest/getArtistInfo2.view" => {
+            let id = query.get("id").map(String::as_str).unwrap_or("");
+            if !library.artists.iter().any(|artist| artist.id == id) {
+                return missing();
+            }
+            let image = format!("{public_base}/art/{id}.png");
+            ok(json!({
+                "artistInfo2": {
+                    "biography": "",
+                    "largeImageUrl": image,
+                    "mediumImageUrl": image,
+                    "smallImageUrl": image
+                }
+            }))
+        }
         "/rest/scrobble.view" => {
             let id = query.get("id").cloned().unwrap_or_default();
             let submission = query.get("submission").map(|v| v == "true").unwrap_or(true);
@@ -291,6 +324,17 @@ fn route(
             ok(json!({}))
         }
         _ => missing(),
+    }
+}
+
+/// `/art/{id}.png` sert le portrait sans authentification : getArtistInfo2
+/// peut y pointer, le client le télécharge tel quel.
+fn portrait_id(path: &str) -> Option<&str> {
+    let id = path.strip_prefix("/art/")?.strip_suffix(".png")?;
+    if id.is_empty() || id.contains('/') {
+        None
+    } else {
+        Some(id)
     }
 }
 
@@ -676,6 +720,24 @@ mod tests {
         assert!(!playlist.songs.is_empty());
         let cover = client.cover(&albums[0].id, 120).unwrap();
         assert!(cover.starts_with(b"\x89PNG"));
+        let clara = artists
+            .iter()
+            .find(|artist| artist.name == "Clara Lune")
+            .unwrap();
+        let portrait = client.artist_portrait(clara).unwrap();
+        assert!(portrait.starts_with(b"\x89PNG"));
+        let mut bare = clara.clone();
+        bare.cover_art.clear();
+        let via_info = client.artist_portrait(&bare).unwrap();
+        assert!(via_info.starts_with(b"\x89PNG"));
+        let info = client.artist_info(&clara.id).unwrap();
+        assert!(info
+            .large_image_url
+            .contains(&format!("/art/{}.png", clara.id)));
+        assert_eq!(
+            info.image_url(),
+            Some(info.large_image_url.as_str())
+        );
         let mut stream = client.open_stream(&detail.songs[0].id).unwrap();
         let mut header = [0u8; 12];
         std::io::Read::read_exact(&mut stream, &mut header).unwrap();

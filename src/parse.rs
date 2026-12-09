@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::error::{french_api_error, Error};
 use crate::models::{
-    Album, AlbumDetail, Artist, ArtistDetail, Playlist, PlaylistDetail, SearchResult,
+    Album, AlbumDetail, Artist, ArtistDetail, ArtistInfo, Playlist, PlaylistDetail, SearchResult,
 };
 
 pub fn envelope(body: &str) -> Result<Value, Error> {
@@ -120,6 +120,25 @@ pub fn ping(body: &str) -> Result<(), Error> {
     envelope(body).map(|_| ())
 }
 
+pub fn artist_info(body: &str) -> Result<ArtistInfo, Error> {
+    artist_info_value(&envelope(body)?)
+}
+
+pub fn artist_info_value(inner: &Value) -> Result<ArtistInfo, Error> {
+    let info = inner.get("artistInfo2").ok_or_else(Error::parse)?;
+    let text = |key: &str| {
+        info.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    Ok(ArtistInfo {
+        large_image_url: text("largeImageUrl"),
+        medium_image_url: text("mediumImageUrl"),
+        small_image_url: text("smallImageUrl"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +200,24 @@ mod tests {
         let body = r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}"#;
         let err = ping(body).unwrap_err();
         assert_eq!(err.to_string(), "Identifiant ou mot de passe incorrect.");
+    }
+
+    #[test]
+    fn parses_artist_info_image_urls() {
+        let body = r#"{
+            "subsonic-response": {
+                "status": "ok",
+                "version": "1.16.1",
+                "artistInfo2": {
+                    "biography": "…",
+                    "largeImageUrl": "http://img/large.png",
+                    "smallImageUrl": "http://img/small.png"
+                }
+            }
+        }"#;
+        let info = artist_info(body).unwrap();
+        assert_eq!(info.image_url(), Some("http://img/large.png"));
+        assert!(info.medium_image_url.is_empty());
     }
 
     #[test]
