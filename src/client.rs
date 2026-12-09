@@ -1,0 +1,224 @@
+use std::fmt;
+use std::io::{self, Read};
+use std::time::Duration;
+
+use crate::auth::{normalize_server_url, query_string, random_salt};
+use crate::error::{french_network_error, Error};
+use crate::models::{
+    Album, AlbumDetail, Artist, ArtistDetail, Playlist, PlaylistDetail, SearchResult,
+};
+use crate::parse;
+
+/// Client Subsonic 1.16.1. Le mot de passe reste en mémoire pour calculer
+/// un nouveau sel à chaque requête ; il n'est jamais placé dans l'URL.
+#[derive(Clone)]
+pub struct SubsonicClient {
+    http: reqwest::blocking::Client,
+    stream_http: reqwest::blocking::Client,
+    base: String,
+    user: String,
+    password: String,
+}
+
+impl fmt::Debug for SubsonicClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubsonicClient")
+            .field("base", &self.base)
+            .field("user", &self.user)
+            .field("password", &"***")
+            .finish()
+    }
+}
+
+impl SubsonicClient {
+    pub fn connect(
+        server: &str,
+        user: &str,
+        password: &str,
+        insecure_tls: bool,
+    ) -> Result<Self, Error> {
+        if user.trim().is_empty() {
+            return Err(Error::message("Indiquez le nom d'utilisateur."));
+        }
+        if password.is_empty() {
+            return Err(Error::message("Indiquez le mot de passe."));
+        }
+        let base = normalize_server_url(server)?;
+        let client = Self {
+            http: build_client(insecure_tls, false)?,
+            stream_http: build_client(insecure_tls, true)?,
+            base,
+            user: user.trim().to_string(),
+            password: password.to_string(),
+        };
+        client.ping()?;
+        Ok(client)
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base
+    }
+
+    pub fn username(&self) -> &str {
+        &self.user
+    }
+
+    pub fn ping(&self) -> Result<(), Error> {
+        self.get_json("ping", &[]).map(|_| ())
+    }
+
+    pub fn album_list(&self, offset: u32, size: u32) -> Result<Vec<Album>, Error> {
+        let offset = offset.to_string();
+        let size = size.to_string();
+        let value = self.get_json(
+            "getAlbumList2",
+            &[
+                ("type", "alphabeticalByName"),
+                ("size", &size),
+                ("offset", &offset),
+            ],
+        )?;
+        parse::albums_from_value(&value)
+    }
+
+    pub fn artists(&self) -> Result<Vec<Artist>, Error> {
+        let value = self.get_json("getArtists", &[])?;
+        parse::artists_from_value(&value)
+    }
+
+    pub fn artist(&self, id: &str) -> Result<ArtistDetail, Error> {
+        let value = self.get_json("getArtist", &[("id", id)])?;
+        parse::artist_detail_value(&value)
+    }
+
+    pub fn album(&self, id: &str) -> Result<AlbumDetail, Error> {
+        let value = self.get_json("getAlbum", &[("id", id)])?;
+        parse::album_detail_value(&value)
+    }
+
+    pub fn search(&self, query: &str) -> Result<SearchResult, Error> {
+        let value = self.get_json(
+            "search3",
+            &[
+                ("query", query),
+                ("artistCount", "12"),
+                ("albumCount", "16"),
+                ("songCount", "30"),
+            ],
+        )?;
+        parse::search_value(&value)
+    }
+
+    pub fn playlists(&self) -> Result<Vec<Playlist>, Error> {
+        let value = self.get_json("getPlaylists", &[])?;
+        parse::playlists_value(&value)
+    }
+
+    pub fn playlist(&self, id: &str) -> Result<PlaylistDetail, Error> {
+        let value = self.get_json("getPlaylist", &[("id", id)])?;
+        parse::playlist_detail_value(&value)
+    }
+
+    pub fn cover(&self, id: &str, size: u32) -> Result<Vec<u8>, Error> {
+        let size = size.to_string();
+        let url = self.endpoint("getCoverArt", &[("id", id), ("size", &size)], false);
+        let response = self.http.get(&url).send().map_err(french_network_error)?;
+        read_binary(response, "Pochette indisponible.")
+    }
+
+    pub fn stream_url(&self, id: &str) -> String {
+        self.endpoint("stream", &[("id", id)], false)
+    }
+
+    pub fn open_stream(&self, id: &str) -> Result<AudioStream, Error> {
+        let url = self.stream_url(id);
+        let response = self
+            .stream_http
+            .get(&url)
+            .send()
+            .map_err(french_network_error)?;
+        let status = response.status();
+        let content_type = content_type_of(&response);
+        if !status.is_success() || content_type.contains("json") || content_type.contains("xml") {
+            return Err(Error::message("Le flux audio a été refusé par le serveur."));
+        }
+        Ok(AudioStream { response })
+    }
+
+    /// `submission = false` signale « en cours de lecture », `true` valide l'écoute.
+    pub fn scrobble(&self, id: &str, submission: bool) -> Result<(), Error> {
+        let flag = if submission { "true" } else { "false" };
+        self.get_json("scrobble", &[("id", id), ("submission", flag)])
+            .map(|_| ())
+    }
+
+    fn get_json(&self, method: &str, extra: &[(&str, &str)]) -> Result<serde_json::Value, Error> {
+        let url = self.endpoint(method, extra, true);
+        let response = self.http.get(&url).send().map_err(french_network_error)?;
+        let status = response.status();
+        let bytes = response.bytes().map_err(french_network_error)?;
+        let text = String::from_utf8_lossy(&bytes);
+        if text.trim_start().starts_with('{') {
+            return parse::envelope(&text);
+        }
+        if !status.is_success() {
+            return Err(Error::message("Le serveur a rejeté la requête."));
+        }
+        Err(Error::parse())
+    }
+
+    fn endpoint(&self, method: &str, extra: &[(&str, &str)], json: bool) -> String {
+        let salt = random_salt();
+        let query = query_string(&self.user, &self.password, &salt, extra, json);
+        format!("{}/rest/{method}.view?{query}", self.base)
+    }
+}
+
+pub struct AudioStream {
+    response: reqwest::blocking::Response,
+}
+
+impl Read for AudioStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.response.read(buf)
+    }
+}
+
+fn build_client(insecure_tls: bool, streaming: bool) -> Result<reqwest::blocking::Client, Error> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .user_agent(concat!("loop/", env!("CARGO_PKG_VERSION")))
+        .danger_accept_invalid_certs(insecure_tls);
+    if !streaming {
+        builder = builder.timeout(Duration::from_secs(30));
+    }
+    builder
+        .build()
+        .map_err(|_| Error::message("Impossible de préparer le client HTTP."))
+}
+
+fn content_type_of(response: &reqwest::blocking::Response) -> String {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn read_binary(response: reqwest::blocking::Response, fallback: &str) -> Result<Vec<u8>, Error> {
+    let status = response.status();
+    let content_type = content_type_of(&response);
+    let bytes = response.bytes().map_err(french_network_error)?.to_vec();
+    if content_type.contains("json") || bytes.first() == Some(&b'{') {
+        let text = String::from_utf8_lossy(&bytes);
+        return match parse::envelope(&text) {
+            Err(err) => Err(err),
+            Ok(_) => Err(Error::message(fallback)),
+        };
+    }
+    if !status.is_success() || bytes.is_empty() {
+        return Err(Error::message(fallback));
+    }
+    Ok(bytes)
+}

@@ -1,0 +1,31 @@
+{
+  "subsonic-response": {
+    "status": "ok",
+    "version": "1.16.1",
+    "albumList2": {
+      "album": [
+        {
+          "id": "al-1",
+          "name": "Nuit claire",
+          "artist": "Clara Lune",
+          "artistId": "ar-1",
+          "coverArt": "al-1",
+          "songCount": 5,
+          "duration": 186,
+          "year": 2024,
+          "genre": "Indie"
+        },
+        {
+          "id": "al-2",
+          "name": "Marée douce",
+          "artist": "Les Rives",
+          "artistId": "ar-2",
+          "coverArt": "al-2",
+          "songCount": 4,
+          "duration": 160,
+          "year": 2023
+        }
+      ]
+    }
+  }
+}

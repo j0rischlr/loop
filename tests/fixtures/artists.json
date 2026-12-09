@@ -1,0 +1,26 @@
+{
+  "subsonic-response": {
+    "status": "ok",
+    "version": "1.16.1",
+    "artists": {
+      "index": [
+        {
+          "name": "C",
+          "artist": {
+            "id": "ar-1",
+            "name": "Clara Lune",
+            "albumCount": 2,
+            "coverArt": "ar-1"
+          }
+        },
+        {
+          "name": "L",
+          "artist": [
+            { "id": "ar-2", "name": "Les Rives", "albumCount": 2 },
+            { "id": "ar-3", "name": "Lina Orée", "albumCount": 1 }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,1944 @@
+//! Relie l'interface Slint au client Subsonic et au lecteur.
+//! Le fil de l'interface ne bloque ni sur le réseau ni sur l'audio :
+//! il envoie des commandes et lit des canaux.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use image::RgbaImage;
+use loop_core::audio::{Player, Snapshot};
+use loop_core::config::{self, Config};
+use loop_core::covers::{self};
+use loop_core::keystore;
+use loop_core::models::{Album, Artist, Playlist, Track};
+use loop_core::playback::{self, PrevAction, RepeatMode};
+use loop_core::SubsonicClient;
+use slint::{ComponentHandle, Model, VecModel};
+use souvlaki::{MediaControlEvent, SeekDirection};
+
+use crate::{AlbumItem, AppWindow, ArtistItem, PlaylistItem, TrackItem};
+
+const PAGE_SIZE: u32 = 60;
+
+enum PlayIntent {
+    View,
+    Play,
+}
+
+enum UiEvent {
+    AutoLogin(Option<String>),
+    LoginOk {
+        client: SubsonicClient,
+        note: Option<String>,
+    },
+    LoginErr(String),
+    Albums {
+        token: u64,
+        append: bool,
+        result: Result<Vec<Album>, String>,
+    },
+    Artists {
+        token: u64,
+        result: Result<Vec<Artist>, String>,
+    },
+    Playlists {
+        token: u64,
+        result: Result<Vec<Playlist>, String>,
+    },
+    Album {
+        token: u64,
+        intent: PlayIntent,
+        result: Result<loop_core::models::AlbumDetail, String>,
+    },
+    Artist {
+        token: u64,
+        result: Result<loop_core::models::ArtistDetail, String>,
+    },
+    Playlist {
+        token: u64,
+        result: Result<loop_core::models::PlaylistDetail, String>,
+    },
+    Search {
+        token: u64,
+        result: Result<loop_core::models::SearchResult, String>,
+    },
+}
+
+struct CoverJob {
+    client: SubsonicClient,
+    id: String,
+    generation: u64,
+}
+
+struct CoverReady {
+    id: String,
+    generation: u64,
+    image: RgbaImage,
+}
+
+struct Session {
+    tx: std::sync::mpsc::Sender<UiEvent>,
+    client: Option<SubsonicClient>,
+    player: Player,
+    insecure: bool,
+    volume: f32,
+    volume_dirty: bool,
+    last_save: Instant,
+    server_url: String,
+    username: String,
+    library: Vec<Album>,
+    has_more: bool,
+    artists: Vec<Artist>,
+    playlists: Vec<Playlist>,
+    artist_name: String,
+    artist_albums: Vec<Album>,
+    detail_tracks: Vec<Track>,
+    detail_cover_id: String,
+    search_tracks: Vec<Track>,
+    queue: Vec<Track>,
+    queue_origin: Vec<Track>,
+    queue_index: usize,
+    shuffle: bool,
+    repeat: RepeatMode,
+    page: i32,
+    back_page: i32,
+    pending: i32,
+    token_albums: u64,
+    token_artists: u64,
+    token_playlists: u64,
+    token_detail: u64,
+    token_artist: u64,
+    token_playlist: u64,
+    token_search: u64,
+    cover_gen: u64,
+    asked: HashSet<String>,
+    images: HashMap<String, slint::Image>,
+    cover_queue: Arc<Mutex<VecDeque<CoverJob>>>,
+    cover_cv: Arc<Condvar>,
+    now_cover_id: String,
+    now_cover_url: String,
+    current: Option<Track>,
+    scrobbled: bool,
+    now_sent: bool,
+    arm_gen: u64,
+    finish_armed: bool,
+    handled_gen: u64,
+    seek_until: Instant,
+    mpris: Option<souvlaki::MediaControls>,
+    mpris_dirty: bool,
+    mpris_tick: u32,
+    login_started: bool,
+}
+
+struct Models {
+    albums: Rc<VecModel<AlbumItem>>,
+    artists: Rc<VecModel<ArtistItem>>,
+    tracks: Rc<VecModel<TrackItem>>,
+    playlists: Rc<VecModel<PlaylistItem>>,
+    search_albums: Rc<VecModel<AlbumItem>>,
+    search_artists: Rc<VecModel<ArtistItem>>,
+    search_tracks: Rc<VecModel<TrackItem>>,
+    queue: Rc<VecModel<TrackItem>>,
+}
+
+pub fn run() -> Result<(), String> {
+    let mut shots: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--screenshots" => {
+                let dir = args
+                    .next()
+                    .ok_or_else(|| "Indiquez un dossier après --screenshots.".to_string())?;
+                shots = Some(PathBuf::from(dir));
+            }
+            "--help" | "-h" => {
+                println!("loop — client musical pour Navidrome\n\nUsage :\n  loop\n  loop --screenshots DOSSIER");
+                return Ok(());
+            }
+            other => return Err(format!("Option inconnue : {other}")),
+        }
+    }
+    if let Some(dir) = shots {
+        // Le moteur logiciel se choisit avant la première fenêtre.
+        std::env::set_var("SLINT_BACKEND", "winit-software");
+        return capture(&dir);
+    }
+    launch()
+}
+
+fn launch() -> Result<(), String> {
+    let ui = AppWindow::new().map_err(|err| err.to_string())?;
+    let config = config::load_config();
+    ui.set_server_url(config.server_url.clone().into());
+    ui.set_username(config.username.clone().into());
+    ui.set_volume(config.volume);
+    ui.set_insecure_tls(config.insecure_tls);
+    ui.set_repeat_mode(0);
+
+    let (tx, events) = std::sync::mpsc::channel();
+    let (cover_tx, covers) = std::sync::mpsc::channel();
+    let (mpris_tx, mpris_rx) = std::sync::mpsc::channel();
+    let cover_queue = Arc::new(Mutex::new(VecDeque::new()));
+    let cover_cv = Arc::new(Condvar::new());
+    spawn_cover_workers(cover_queue.clone(), cover_cv.clone(), cover_tx);
+
+    let player = Player::spawn();
+    player.set_volume(config.volume);
+    let mpris = start_mpris(mpris_tx);
+
+    let session = Rc::new(RefCell::new(Session {
+        tx,
+        client: None,
+        player,
+        insecure: config.insecure_tls,
+        volume: config.volume,
+        volume_dirty: false,
+        last_save: Instant::now(),
+        server_url: config.server_url.clone(),
+        username: config.username.clone(),
+        library: Vec::new(),
+        has_more: false,
+        artists: Vec::new(),
+        playlists: Vec::new(),
+        artist_name: String::new(),
+        artist_albums: Vec::new(),
+        detail_tracks: Vec::new(),
+        detail_cover_id: String::new(),
+        search_tracks: Vec::new(),
+        queue: Vec::new(),
+        queue_origin: Vec::new(),
+        queue_index: 0,
+        shuffle: false,
+        repeat: RepeatMode::Off,
+        page: 0,
+        back_page: 0,
+        pending: 0,
+        token_albums: 0,
+        token_artists: 0,
+        token_playlists: 0,
+        token_detail: 0,
+        token_artist: 0,
+        token_playlist: 0,
+        token_search: 0,
+        cover_gen: 1,
+        asked: HashSet::new(),
+        images: HashMap::new(),
+        cover_queue,
+        cover_cv,
+        now_cover_id: String::new(),
+        now_cover_url: String::new(),
+        current: None,
+        scrobbled: false,
+        now_sent: false,
+        arm_gen: 0,
+        finish_armed: false,
+        handled_gen: 0,
+        seek_until: Instant::now(),
+        mpris,
+        mpris_dirty: false,
+        mpris_tick: 0,
+        login_started: false,
+    }));
+
+    let models = Rc::new(Models {
+        albums: Rc::new(VecModel::from(Vec::new())),
+        artists: Rc::new(VecModel::from(Vec::new())),
+        tracks: Rc::new(VecModel::from(Vec::new())),
+        playlists: Rc::new(VecModel::from(Vec::new())),
+        search_albums: Rc::new(VecModel::from(Vec::new())),
+        search_artists: Rc::new(VecModel::from(Vec::new())),
+        search_tracks: Rc::new(VecModel::from(Vec::new())),
+        queue: Rc::new(VecModel::from(Vec::new())),
+    });
+    ui.set_albums(models.albums.clone().into());
+    ui.set_artists(models.artists.clone().into());
+    ui.set_tracks(models.tracks.clone().into());
+    ui.set_playlists(models.playlists.clone().into());
+    ui.set_search_albums(models.search_albums.clone().into());
+    ui.set_search_artists(models.search_artists.clone().into());
+    ui.set_search_tracks(models.search_tracks.clone().into());
+    ui.set_queue(models.queue.clone().into());
+
+    wire(&ui, &session, &models);
+    if !config.username.is_empty() && !config.server_url.is_empty() {
+        let tx = session.borrow().tx.clone();
+        let user = config.username.clone();
+        thread::spawn(move || {
+            let password = keystore::load_password(&user).ok();
+            let _ = tx.send(UiEvent::AutoLogin(password));
+        });
+    }
+
+    let ui_tick = ui.clone_strong();
+    let session_tick = session.clone();
+    let models_tick = models.clone();
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(250),
+        move || {
+            drain(
+                &ui_tick,
+                &session_tick,
+                &models_tick,
+                &events,
+                &covers,
+                &mpris_rx,
+            );
+        },
+    );
+
+    ui.run().map_err(|err| err.to_string())?;
+    flush_config(&mut session.borrow_mut());
+    Ok(())
+}
+
+fn start_mpris(tx: std::sync::mpsc::Sender<MediaControlEvent>) -> Option<souvlaki::MediaControls> {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        eprintln!("loop : pas de bus de session D-Bus. Les touches multimédia sont désactivées.");
+        return None;
+    }
+    match crate::mpris::attach(tx) {
+        Ok(controls) => Some(controls),
+        Err(err) => {
+            eprintln!("loop : {err} Les touches multimédia sont désactivées.");
+            None
+        }
+    }
+}
+
+fn spawn_cover_workers(
+    queue: Arc<Mutex<VecDeque<CoverJob>>>,
+    cv: Arc<Condvar>,
+    tx: std::sync::mpsc::Sender<CoverReady>,
+) {
+    for _ in 0..4 {
+        let queue = queue.clone();
+        let cv = cv.clone();
+        let tx = tx.clone();
+        thread::spawn(move || loop {
+            let job = {
+                let mut guard = queue.lock().expect("file des pochettes");
+                loop {
+                    if let Some(job) = guard.pop_front() {
+                        break job;
+                    }
+                    guard = cv.wait(guard).expect("file des pochettes");
+                }
+            };
+            let id = job.id.clone();
+            let generation = job.generation;
+            if let Ok(image) = covers::load_cached_or_fetch(&id, || job.client.cover(&id, 300)) {
+                let _ = tx.send(CoverReady {
+                    id,
+                    generation,
+                    image,
+                });
+            }
+        });
+    }
+}
+
+fn wire(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Rc<Models>) {
+    let ui_login = ui.clone_strong();
+    let session_login = session.clone();
+    ui.on_login(move || {
+        let url = ui_login.get_server_url().to_string();
+        let user = ui_login.get_username().to_string();
+        let typed = ui_login.get_password().to_string();
+        let insecure = ui_login.get_insecure_tls();
+        let password = if !typed.is_empty() {
+            typed
+        } else if let Ok(saved) = keystore::load_password(&user) {
+            saved
+        } else {
+            ui_login.set_error("Indiquez le mot de passe.".into());
+            return;
+        };
+        begin_login(&ui_login, &session_login, url, user, password, insecure);
+    });
+
+    let ui_out = ui.clone_strong();
+    let session_out = session.clone();
+    let models_out = models.clone();
+    ui.on_logout(move || logout(&ui_out, &session_out, &models_out));
+
+    let ui_nav = ui.clone_strong();
+    let session_nav = session.clone();
+    let models_nav = models.clone();
+    ui.on_navigate(move |page| navigate(&ui_nav, &session_nav, &models_nav, page));
+
+    let ui_album = ui.clone_strong();
+    let session_album = session.clone();
+    ui.on_open_album(move |id| {
+        open_album(&ui_album, &session_album, id.to_string(), PlayIntent::View)
+    });
+
+    let ui_play_album = ui.clone_strong();
+    let session_play_album = session.clone();
+    ui.on_play_album(move |id| {
+        open_album(
+            &ui_play_album,
+            &session_play_album,
+            id.to_string(),
+            PlayIntent::Play,
+        )
+    });
+
+    let ui_artist = ui.clone_strong();
+    let session_artist = session.clone();
+    ui.on_open_artist(move |id| open_artist(&ui_artist, &session_artist, id.to_string()));
+
+    let ui_playlist = ui.clone_strong();
+    let session_playlist = session.clone();
+    ui.on_open_playlist(move |id| open_playlist(&ui_playlist, &session_playlist, id.to_string()));
+
+    let ui_tracks = ui.clone_strong();
+    let session_tracks = session.clone();
+    let models_tracks = models.clone();
+    ui.on_play_tracks(move |mode| {
+        let tracks = session_tracks.borrow().detail_tracks.clone();
+        if tracks.is_empty() {
+            ui_tracks.set_error("Aucun titre à lire.".into());
+            return;
+        }
+        let shuffle = if mode < 0 { Some(true) } else { None };
+        let start = if mode < 0 { 0 } else { mode.max(0) as usize };
+        start_queue(
+            &ui_tracks,
+            &session_tracks,
+            &models_tracks,
+            tracks,
+            start,
+            shuffle,
+        );
+    });
+
+    let ui_track = ui.clone_strong();
+    let session_track = session.clone();
+    let models_track = models.clone();
+    ui.on_play_track(move |index| {
+        let page = ui_track.get_page();
+        let tracks = {
+            let session = session_track.borrow();
+            if page == 5 {
+                session.detail_tracks.clone()
+            } else {
+                session.search_tracks.clone()
+            }
+        };
+        if tracks.is_empty() {
+            return;
+        }
+        start_queue(
+            &ui_track,
+            &session_track,
+            &models_track,
+            tracks,
+            index.max(0) as usize,
+            None,
+        );
+    });
+
+    let ui_queue = ui.clone_strong();
+    let session_queue = session.clone();
+    ui.on_play_queue(move |index| {
+        let len = session_queue.borrow().queue.len();
+        if (index as usize) < len {
+            play_index(&ui_queue, &mut session_queue.borrow_mut(), index as usize);
+        }
+    });
+
+    let ui_search = ui.clone_strong();
+    let session_search = session.clone();
+    ui.on_search_submit(move || {
+        let query = ui_search.get_search_query().trim().to_string();
+        if query.is_empty() {
+            ui_search.set_error("Saisissez une recherche.".into());
+            return;
+        }
+        let (client, tx, token) = {
+            let mut session = session_search.borrow_mut();
+            let Some(client) = session.client.clone() else {
+                return;
+            };
+            session.token_search += 1;
+            session.pending += 1;
+            (client, session.tx.clone(), session.token_search)
+        };
+        ui_search.set_busy(true);
+        ui_search.set_error("".into());
+        thread::spawn(move || {
+            let result = client.search(&query).map_err(|err| err.to_string());
+            let _ = tx.send(UiEvent::Search { token, result });
+        });
+    });
+
+    let ui_more = ui.clone_strong();
+    let session_more = session.clone();
+    ui.on_load_more(move || request_albums(&ui_more, &session_more, true));
+
+    let ui_toggle = ui.clone_strong();
+    let session_toggle = session.clone();
+    ui.on_toggle_play(move || toggle_play(&ui_toggle, &session_toggle));
+
+    let ui_prev = ui.clone_strong();
+    let session_prev = session.clone();
+    ui.on_prev(move || previous(&ui_prev, &session_prev));
+
+    let ui_next = ui.clone_strong();
+    let session_next = session.clone();
+    ui.on_next_track(move || next_track(&ui_next, &session_next));
+
+    let ui_seek = ui.clone_strong();
+    let session_seek = session.clone();
+    ui.on_seek(move |ratio| seek_ratio(&ui_seek, &mut session_seek.borrow_mut(), ratio));
+
+    let session_by = session.clone();
+    let ui_by = ui.clone_strong();
+    ui.on_seek_by(move |seconds| {
+        let mut session = session_by.borrow_mut();
+        let position = session.player.shared().snapshot().position_secs + f64::from(seconds);
+        let duration = session
+            .current
+            .as_ref()
+            .map(|track| track.duration)
+            .unwrap_or(0) as f64;
+        let target = if duration > 0.0 {
+            position.clamp(0.0, duration)
+        } else {
+            position.max(0.0)
+        };
+        seek_seconds(&ui_by, &mut session, target);
+    });
+
+    let ui_volume = ui.clone_strong();
+    let session_volume = session.clone();
+    ui.on_volume_changed(move |value| {
+        set_volume(&ui_volume, &mut session_volume.borrow_mut(), value)
+    });
+
+    let ui_shuffle = ui.clone_strong();
+    let session_shuffle = session.clone();
+    let models_shuffle = models.clone();
+    ui.on_toggle_shuffle(move || toggle_shuffle(&ui_shuffle, &session_shuffle, &models_shuffle));
+
+    let ui_repeat = ui.clone_strong();
+    let session_repeat = session.clone();
+    ui.on_cycle_repeat(move || {
+        let mut session = session_repeat.borrow_mut();
+        session.repeat = session.repeat.cycle();
+        ui_repeat.set_repeat_mode(session.repeat.as_i32());
+        session.mpris_dirty = true;
+    });
+
+    let ui_back = ui.clone_strong();
+    let session_back = session.clone();
+    let models_back = models.clone();
+    ui.on_back(move || {
+        let page = session_back.borrow().back_page;
+        navigate(&ui_back, &session_back, &models_back, page);
+    });
+}
+
+fn begin_login(
+    ui: &AppWindow,
+    session: &Rc<RefCell<Session>>,
+    url: String,
+    user: String,
+    password: String,
+    insecure: bool,
+) {
+    if user.trim().is_empty() {
+        ui.set_error("Indiquez le nom d'utilisateur.".into());
+        return;
+    }
+    {
+        let mut session = session.borrow_mut();
+        session.login_started = true;
+        session.pending += 1;
+        session.insecure = insecure;
+        session.server_url = url.clone();
+        session.username = user.clone();
+    }
+    ui.set_busy(true);
+    ui.set_error("".into());
+    let tx = session.borrow().tx.clone();
+    let volume = session.borrow().volume;
+    thread::spawn(
+        move || match SubsonicClient::connect(&url, &user, &password, insecure) {
+            Ok(client) => {
+                let note = keystore::store_password(&user, &password)
+                    .err()
+                    .map(|err| err.to_string());
+                let saved = Config {
+                    server_url: client.base_url().to_string(),
+                    username: client.username().to_string(),
+                    volume,
+                    insecure_tls: insecure,
+                };
+                let _ = config::save_config(&saved);
+                let _ = tx.send(UiEvent::LoginOk { client, note });
+            }
+            Err(err) => {
+                let _ = tx.send(UiEvent::LoginErr(err.to_string()));
+            }
+        },
+    );
+}
+
+fn logout(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models) {
+    let user = {
+        let mut session = session.borrow_mut();
+        let user = session.username.clone();
+        session.client = None;
+        session.player.stop();
+        session.current = None;
+        session.queue.clear();
+        session.queue_origin.clear();
+        session.library.clear();
+        session.asked.clear();
+        session.cover_gen += 1;
+        session.finish_armed = false;
+        session.now_cover_url.clear();
+        session.mpris_dirty = true;
+        user
+    };
+    if !user.is_empty() {
+        thread::spawn(move || {
+            let _ = keystore::delete_password(&user);
+        });
+    }
+    ui.set_logged_in(false);
+    ui.set_password("".into());
+    ui.set_playing(false);
+    ui.set_buffering(false);
+    ui.set_now_title("Aucune lecture".into());
+    ui.set_now_artist("".into());
+    ui.set_now_has_cover(false);
+    ui.set_progress(0.0);
+    ui.set_current_id("".into());
+    ui.set_queue_index(-1);
+    ui.set_hint("".into());
+    models.queue.set_vec(Vec::new());
+}
+
+fn navigate(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, page: i32) {
+    {
+        let mut session = session.borrow_mut();
+        session.page = page;
+    }
+    ui.set_page(page);
+    ui.set_error("".into());
+    match page {
+        0 => {
+            ui.set_page_title("Albums".into());
+            let (albums, has_more, empty) = {
+                let session = session.borrow();
+                (
+                    session.library.clone(),
+                    session.has_more,
+                    session.library.is_empty(),
+                )
+            };
+            show_albums(ui, session, models, &albums);
+            ui.set_has_more(has_more);
+            if empty {
+                request_albums(ui, session, false);
+            }
+        }
+        1 => {
+            ui.set_page_title("Artistes".into());
+            let empty = session.borrow().artists.is_empty();
+            if empty {
+                request_artists(ui, session);
+            }
+        }
+        2 => {
+            ui.set_page_title("Playlists".into());
+            let empty = session.borrow().playlists.is_empty();
+            if empty {
+                request_playlists(ui, session);
+            }
+        }
+        3 => ui.set_page_title("Recherche".into()),
+        4 => ui.set_page_title("File d'attente".into()),
+        6 => {
+            let (name, albums) = {
+                let session = session.borrow();
+                (session.artist_name.clone(), session.artist_albums.clone())
+            };
+            ui.set_page_title(name.into());
+            ui.set_has_more(false);
+            show_albums(ui, session, models, &albums);
+        }
+        _ => {}
+    }
+}
+
+fn request_albums(ui: &AppWindow, session: &Rc<RefCell<Session>>, append: bool) {
+    let (client, tx, token, offset) = {
+        let mut session = session.borrow_mut();
+        let Some(client) = session.client.clone() else {
+            return;
+        };
+        session.token_albums += 1;
+        session.pending += 1;
+        let offset = if append {
+            session.library.len() as u32
+        } else {
+            0
+        };
+        (client, session.tx.clone(), session.token_albums, offset)
+    };
+    ui.set_busy(true);
+    thread::spawn(move || {
+        let result = client
+            .album_list(offset, PAGE_SIZE)
+            .map_err(|err| err.to_string());
+        let _ = tx.send(UiEvent::Albums {
+            token,
+            append,
+            result,
+        });
+    });
+}
+
+fn request_artists(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
+    let (client, tx, token) = {
+        let mut session = session.borrow_mut();
+        let Some(client) = session.client.clone() else {
+            return;
+        };
+        session.token_artists += 1;
+        session.pending += 1;
+        (client, session.tx.clone(), session.token_artists)
+    };
+    ui.set_busy(true);
+    thread::spawn(move || {
+        let result = client.artists().map_err(|err| err.to_string());
+        let _ = tx.send(UiEvent::Artists { token, result });
+    });
+}
+
+fn request_playlists(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
+    let (client, tx, token) = {
+        let mut session = session.borrow_mut();
+        let Some(client) = session.client.clone() else {
+            return;
+        };
+        session.token_playlists += 1;
+        session.pending += 1;
+        (client, session.tx.clone(), session.token_playlists)
+    };
+    ui.set_busy(true);
+    thread::spawn(move || {
+        let result = client.playlists().map_err(|err| err.to_string());
+        let _ = tx.send(UiEvent::Playlists { token, result });
+    });
+}
+
+fn open_album(ui: &AppWindow, session: &Rc<RefCell<Session>>, id: String, intent: PlayIntent) {
+    let (client, tx, token) = {
+        let mut session = session.borrow_mut();
+        let Some(client) = session.client.clone() else {
+            return;
+        };
+        if !matches!(intent, PlayIntent::View) || session.page != 5 {
+            session.back_page = session.page;
+        }
+        session.token_detail += 1;
+        session.pending += 1;
+        (client, session.tx.clone(), session.token_detail)
+    };
+    ui.set_busy(true);
+    ui.set_error("".into());
+    thread::spawn(move || {
+        let result = client.album(&id).map_err(|err| err.to_string());
+        let _ = tx.send(UiEvent::Album {
+            token,
+            intent,
+            result,
+        });
+    });
+}
+
+fn open_artist(ui: &AppWindow, session: &Rc<RefCell<Session>>, id: String) {
+    let (client, tx, token) = {
+        let mut session = session.borrow_mut();
+        let Some(client) = session.client.clone() else {
+            return;
+        };
+        session.token_artist += 1;
+        session.pending += 1;
+        (client, session.tx.clone(), session.token_artist)
+    };
+    ui.set_busy(true);
+    thread::spawn(move || {
+        let result = client.artist(&id).map_err(|err| err.to_string());
+        let _ = tx.send(UiEvent::Artist { token, result });
+    });
+}
+
+fn open_playlist(ui: &AppWindow, session: &Rc<RefCell<Session>>, id: String) {
+    let (client, tx, token) = {
+        let mut session = session.borrow_mut();
+        let Some(client) = session.client.clone() else {
+            return;
+        };
+        if session.page != 5 {
+            session.back_page = session.page;
+        }
+        session.token_playlist += 1;
+        session.pending += 1;
+        (client, session.tx.clone(), session.token_playlist)
+    };
+    ui.set_busy(true);
+    thread::spawn(move || {
+        let result = client.playlist(&id).map_err(|err| err.to_string());
+        let _ = tx.send(UiEvent::Playlist { token, result });
+    });
+}
+
+fn drain(
+    ui: &AppWindow,
+    session: &Rc<RefCell<Session>>,
+    models: &Models,
+    events: &std::sync::mpsc::Receiver<UiEvent>,
+    covers: &std::sync::mpsc::Receiver<CoverReady>,
+    mpris_rx: &std::sync::mpsc::Receiver<MediaControlEvent>,
+) {
+    while let Ok(event) = events.try_recv() {
+        apply_event(ui, session, models, event);
+    }
+    while let Ok(ready) = covers.try_recv() {
+        apply_cover(ui, session, models, ready);
+    }
+    let mut controls = Vec::new();
+    while let Ok(event) = mpris_rx.try_recv() {
+        controls.push(event);
+    }
+    for event in controls {
+        on_media_key(ui, session, models, event);
+    }
+    tick_player(ui, session);
+}
+
+fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, event: UiEvent) {
+    match event {
+        UiEvent::AutoLogin(password) => {
+            let (started, url, user, insecure) = {
+                let session = session.borrow();
+                (
+                    session.login_started,
+                    session.server_url.clone(),
+                    session.username.clone(),
+                    session.insecure,
+                )
+            };
+            if started {
+                return;
+            }
+            if let Some(password) = password {
+                begin_login(ui, session, url, user, password, insecure);
+            }
+        }
+        UiEvent::LoginOk { client, note } => {
+            finish_pending(ui, session);
+            {
+                let mut session = session.borrow_mut();
+                session.server_url = client.base_url().to_string();
+                session.username = client.username().to_string();
+                session.client = Some(client);
+            }
+            ui.set_password("".into());
+            ui.set_logged_in(true);
+            ui.set_username(session.borrow().username.clone().into());
+            ui.set_error("".into());
+            if let Some(note) = note {
+                ui.set_hint(note.into());
+            }
+            navigate(ui, session, models, 0);
+        }
+        UiEvent::LoginErr(message) => {
+            finish_pending(ui, session);
+            ui.set_error(message.into());
+        }
+        UiEvent::Albums {
+            token,
+            append,
+            result,
+        } => {
+            finish_pending(ui, session);
+            if token != session.borrow().token_albums {
+                return;
+            }
+            match result {
+                Ok(albums) => {
+                    let has_more = albums.len() as u32 == PAGE_SIZE;
+                    {
+                        let mut session = session.borrow_mut();
+                        if append {
+                            session.library.extend(albums);
+                        } else {
+                            session.library = albums;
+                        }
+                        session.has_more = has_more;
+                    }
+                    if ui.get_page() == 0 {
+                        let library = session.borrow().library.clone();
+                        show_albums(ui, session, models, &library);
+                        ui.set_has_more(has_more);
+                    }
+                }
+                Err(message) => ui.set_error(message.into()),
+            }
+        }
+        UiEvent::Artists { token, result } => {
+            finish_pending(ui, session);
+            if token != session.borrow().token_artists {
+                return;
+            }
+            match result {
+                Ok(mut artists) => {
+                    artists.sort_by(|left, right| {
+                        left.name.to_lowercase().cmp(&right.name.to_lowercase())
+                    });
+                    models.artists.set_vec(artist_items(&artists));
+                    session.borrow_mut().artists = artists;
+                }
+                Err(message) => ui.set_error(message.into()),
+            }
+        }
+        UiEvent::Playlists { token, result } => {
+            finish_pending(ui, session);
+            if token != session.borrow().token_playlists {
+                return;
+            }
+            match result {
+                Ok(playlists) => {
+                    models
+                        .playlists
+                        .set_vec(playlists.iter().map(playlist_item).collect::<Vec<_>>());
+                    session.borrow_mut().playlists = playlists;
+                }
+                Err(message) => ui.set_error(message.into()),
+            }
+        }
+        UiEvent::Album {
+            token,
+            intent,
+            result,
+        } => {
+            finish_pending(ui, session);
+            if token != session.borrow().token_detail {
+                return;
+            }
+            match result {
+                Ok(detail) => {
+                    show_detail(
+                        ui,
+                        session,
+                        models,
+                        &detail.album.name,
+                        &playback::album_meta(&detail.album),
+                        detail.album.cover_id(),
+                        detail.songs.clone(),
+                    );
+                    match intent {
+                        PlayIntent::View => {}
+                        PlayIntent::Play => start_queue(ui, session, models, detail.songs, 0, None),
+                    }
+                }
+                Err(message) => ui.set_error(message.into()),
+            }
+        }
+        UiEvent::Artist { token, result } => {
+            finish_pending(ui, session);
+            if token != session.borrow().token_artist {
+                return;
+            }
+            match result {
+                Ok(detail) => {
+                    {
+                        let mut session = session.borrow_mut();
+                        session.artist_name = detail.artist.name.clone();
+                        session.artist_albums = detail.albums.clone();
+                        session.page = 6;
+                        session.back_page = 1;
+                    }
+                    ui.set_page(6);
+                    ui.set_page_title(detail.artist.name.into());
+                    ui.set_has_more(false);
+                    show_albums(ui, session, models, &detail.albums);
+                }
+                Err(message) => ui.set_error(message.into()),
+            }
+        }
+        UiEvent::Playlist { token, result } => {
+            finish_pending(ui, session);
+            if token != session.borrow().token_playlist {
+                return;
+            }
+            match result {
+                Ok(detail) => {
+                    let subtitle = format!(
+                        "{} · {}",
+                        playback::track_count_label(detail.playlist.song_count),
+                        playback::format_duration(detail.playlist.duration)
+                    );
+                    let cover = if detail.playlist.cover_art.is_empty() {
+                        detail
+                            .songs
+                            .first()
+                            .map(|track| track.cover_id().to_string())
+                            .unwrap_or_default()
+                    } else {
+                        detail.playlist.cover_art.clone()
+                    };
+                    show_detail(
+                        ui,
+                        session,
+                        models,
+                        &detail.playlist.name,
+                        &subtitle,
+                        &cover,
+                        detail.songs,
+                    );
+                }
+                Err(message) => ui.set_error(message.into()),
+            }
+        }
+        UiEvent::Search { token, result } => {
+            finish_pending(ui, session);
+            if token != session.borrow().token_search {
+                return;
+            }
+            match result {
+                Ok(found) => {
+                    let mut artists = found.artists;
+                    artists.sort_by(|left, right| {
+                        left.name.to_lowercase().cmp(&right.name.to_lowercase())
+                    });
+                    models.search_artists.set_vec(artist_items(&artists));
+                    models.search_albums.set_vec(
+                        found
+                            .albums
+                            .iter()
+                            .map(|album| album_item(album, &session.borrow().images))
+                            .collect::<Vec<_>>(),
+                    );
+                    models
+                        .search_tracks
+                        .set_vec(found.songs.iter().map(track_item).collect::<Vec<_>>());
+                    for album in &found.albums {
+                        request_cover(&mut session.borrow_mut(), album.cover_id());
+                    }
+                    session.borrow_mut().search_tracks = found.songs;
+                    ui.set_page(3);
+                    session.borrow_mut().page = 3;
+                    ui.set_page_title("Recherche".into());
+                }
+                Err(message) => ui.set_error(message.into()),
+            }
+        }
+    }
+}
+
+fn finish_pending(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
+    let pending = {
+        let mut session = session.borrow_mut();
+        session.pending = (session.pending - 1).max(0);
+        session.pending
+    };
+    ui.set_busy(pending > 0);
+}
+
+fn show_albums(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, albums: &[Album]) {
+    let images = session.borrow().images.clone();
+    models.albums.set_vec(
+        albums
+            .iter()
+            .map(|album| album_item(album, &images))
+            .collect::<Vec<_>>(),
+    );
+    let mut session = session.borrow_mut();
+    for album in albums {
+        request_cover(&mut session, album.cover_id());
+    }
+    let _ = ui;
+}
+
+fn show_detail(
+    ui: &AppWindow,
+    session: &Rc<RefCell<Session>>,
+    models: &Models,
+    title: &str,
+    subtitle: &str,
+    cover_id: &str,
+    songs: Vec<Track>,
+) {
+    let (tint_r, tint_g, tint_b) = covers::tint(if cover_id.is_empty() { title } else { cover_id });
+    ui.set_page(5);
+    ui.set_page_title(title.into());
+    ui.set_detail_title(title.into());
+    ui.set_detail_subtitle(subtitle.into());
+    ui.set_detail_tint(slint::Color::from_rgb_u8(tint_r, tint_g, tint_b));
+    models
+        .tracks
+        .set_vec(songs.iter().map(track_item).collect::<Vec<_>>());
+    let cached = session.borrow().images.get(cover_id).cloned();
+    if let Some(image) = cached {
+        ui.set_detail_cover(image);
+        ui.set_detail_has_cover(true);
+    } else {
+        ui.set_detail_has_cover(false);
+    }
+    let mut session = session.borrow_mut();
+    session.page = 5;
+    session.detail_tracks = songs;
+    session.detail_cover_id = cover_id.to_string();
+    request_cover(&mut session, cover_id);
+}
+
+fn start_queue(
+    ui: &AppWindow,
+    session: &Rc<RefCell<Session>>,
+    models: &Models,
+    tracks: Vec<Track>,
+    start: usize,
+    shuffle: Option<bool>,
+) {
+    let mut session = session.borrow_mut();
+    if let Some(enabled) = shuffle {
+        session.shuffle = enabled;
+        ui.set_shuffle(enabled);
+    }
+    let (queue, index) = playback::queue_from(tracks.clone(), start, session.shuffle);
+    session.queue_origin = tracks;
+    session.queue = queue;
+    models
+        .queue
+        .set_vec(session.queue.iter().map(track_item).collect::<Vec<_>>());
+    play_index(ui, &mut session, index);
+}
+
+fn play_index(ui: &AppWindow, session: &mut Session, index: usize) {
+    if session.queue.is_empty() {
+        ui.set_error("La file d'attente est vide.".into());
+        return;
+    }
+    let index = index.min(session.queue.len() - 1);
+    let track = session.queue[index].clone();
+    let Some(client) = session.client.clone() else {
+        ui.set_error("Connectez-vous pour lancer la lecture.".into());
+        return;
+    };
+    session.queue_index = index;
+    session.current = Some(track.clone());
+    session.scrobbled = false;
+    session.now_sent = false;
+    session.finish_armed = false;
+    session.arm_gen = session.player.shared().snapshot().generation;
+    session.seek_until = Instant::now();
+    let cover_id = track.cover_id().to_string();
+    session.now_cover_id = cover_id.clone();
+    ui.set_queue_index(index as i32);
+    ui.set_current_id(track.id.clone().into());
+    ui.set_now_title(track.title.clone().into());
+    ui.set_now_artist(
+        if track.artist.is_empty() {
+            track.album.clone()
+        } else {
+            track.artist.clone()
+        }
+        .into(),
+    );
+    ui.set_time_total(playback::format_duration(track.duration).into());
+    ui.set_time_current("0:00".into());
+    ui.set_progress(0.0);
+    ui.set_buffering(true);
+    ui.set_playing(false);
+    ui.set_error("".into());
+    let (r, g, b) = covers::tint(if cover_id.is_empty() {
+        &track.id
+    } else {
+        &cover_id
+    });
+    ui.set_now_tint(slint::Color::from_rgb_u8(r, g, b));
+    if let Some(image) = session.images.get(&cover_id).cloned() {
+        ui.set_now_cover(image);
+        ui.set_now_has_cover(true);
+        session.now_cover_url = mpris_cover_url(&cover_id).unwrap_or_default();
+    } else {
+        ui.set_now_has_cover(false);
+        session.now_cover_url.clear();
+        request_cover(session, &cover_id);
+    }
+    let suffix = track.suffix.clone();
+    session.player.play_stream(
+        client.stream_url(&track.id),
+        suffix,
+        Duration::from_secs(u64::from(track.duration.max(1))),
+        session.volume,
+        session.insecure,
+    );
+    session.mpris_dirty = true;
+}
+
+fn toggle_play(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
+    let mut session = session.borrow_mut();
+    if session.current.is_none() {
+        if !session.queue.is_empty() {
+            let index = session.queue_index;
+            play_index(ui, &mut session, index);
+        }
+        return;
+    }
+    let snap = session.player.shared().snapshot();
+    if snap.finished {
+        let index = session.queue_index;
+        play_index(ui, &mut session, index);
+        return;
+    }
+    if snap.playing {
+        session.player.pause();
+        ui.set_playing(false);
+    } else {
+        session.player.resume();
+        ui.set_playing(true);
+    }
+    session.mpris_dirty = true;
+}
+
+fn previous(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
+    let mut session = session.borrow_mut();
+    let position = session.player.shared().snapshot().position_secs;
+    match playback::prev_track(
+        session.queue_index,
+        session.queue.len(),
+        position,
+        session.repeat,
+    ) {
+        PrevAction::Restart => seek_seconds(ui, &mut session, 0.0),
+        PrevAction::Jump(index) => play_index(ui, &mut session, index),
+    }
+}
+
+fn next_track(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
+    let mut session = session.borrow_mut();
+    let len = session.queue.len();
+    let index = session.queue_index;
+    let repeat = session.repeat;
+    match playback::next_track(index, len, repeat) {
+        Some(next) => play_index(ui, &mut session, next),
+        None => stop_playback(ui, &mut session),
+    }
+}
+
+fn stop_playback(ui: &AppWindow, session: &mut Session) {
+    session.player.stop();
+    session.finish_armed = false;
+    ui.set_playing(false);
+    ui.set_buffering(false);
+    session.mpris_dirty = true;
+}
+
+fn seek_ratio(ui: &AppWindow, session: &mut Session, ratio: f32) {
+    let duration = session
+        .current
+        .as_ref()
+        .map(|track| track.duration)
+        .unwrap_or(0);
+    let target = f64::from(ratio.clamp(0.0, 1.0)) * f64::from(duration);
+    seek_seconds(ui, session, target);
+}
+
+fn seek_seconds(ui: &AppWindow, session: &mut Session, seconds: f64) {
+    let seconds = seconds.max(0.0);
+    session.player.seek(Duration::from_secs_f64(seconds));
+    session.seek_until = Instant::now() + Duration::from_millis(500);
+    let duration = session
+        .current
+        .as_ref()
+        .map(|track| track.duration)
+        .unwrap_or(0);
+    if duration > 0 {
+        ui.set_progress((seconds / f64::from(duration)) as f32);
+    }
+    ui.set_time_current(playback::format_duration(seconds.round() as u32).into());
+    session.mpris_dirty = true;
+}
+
+fn set_volume(ui: &AppWindow, session: &mut Session, value: f32) {
+    session.volume = value.clamp(0.0, 1.0);
+    session.player.set_volume(session.volume);
+    ui.set_volume(session.volume);
+    session.volume_dirty = true;
+    session.mpris_dirty = true;
+    if session.last_save.elapsed() > Duration::from_millis(600) {
+        flush_config(session);
+    }
+}
+
+fn toggle_shuffle(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models) {
+    let mut session = session.borrow_mut();
+    session.shuffle = !session.shuffle;
+    ui.set_shuffle(session.shuffle);
+    if session.queue_origin.is_empty() {
+        return;
+    }
+    let current_id = session
+        .queue
+        .get(session.queue_index)
+        .map(|track| track.id.clone())
+        .unwrap_or_default();
+    if session.shuffle {
+        let start = playback::index_of(&session.queue_origin, &current_id);
+        let (queue, index) = playback::queue_from(session.queue_origin.clone(), start, true);
+        session.queue = queue;
+        session.queue_index = index;
+    } else {
+        session.queue_index = playback::index_of(&session.queue_origin, &current_id);
+        session.queue = session.queue_origin.clone();
+    }
+    ui.set_queue_index(session.queue_index as i32);
+    models
+        .queue
+        .set_vec(session.queue.iter().map(track_item).collect::<Vec<_>>());
+}
+
+fn tick_player(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
+    let mut session = session.borrow_mut();
+    if let Some(message) = session.player.shared().take_error() {
+        ui.set_error(message.into());
+    }
+    let snap = session.player.shared().snapshot();
+    if !ui.get_scrubbing() && Instant::now() >= session.seek_until {
+        publish_progress(ui, &snap);
+    }
+    if ui.get_playing() != snap.playing {
+        ui.set_playing(snap.playing);
+    }
+    if ui.get_buffering() != snap.buffering {
+        ui.set_buffering(snap.buffering);
+    }
+    if snap.generation != session.arm_gen {
+        session.finish_armed = true;
+        session.arm_gen = snap.generation;
+    }
+    if session.finish_armed && snap.finished && session.handled_gen != snap.generation {
+        session.handled_gen = snap.generation;
+        session.finish_armed = false;
+        let len = session.queue.len();
+        let index = session.queue_index;
+        let repeat = session.repeat;
+        match playback::next_track(index, len, repeat) {
+            Some(next) => play_index(ui, &mut session, next),
+            None => stop_playback(ui, &mut session),
+        }
+        return;
+    }
+    maybe_scrobble(&mut session, &snap);
+    session.mpris_tick = session.mpris_tick.wrapping_add(1);
+    if session.mpris_dirty || session.mpris_tick.is_multiple_of(4) {
+        push_mpris(&mut session, &snap);
+        session.mpris_dirty = false;
+    }
+    if session.volume_dirty && session.last_save.elapsed() > Duration::from_millis(600) {
+        flush_config(&mut session);
+    }
+}
+
+fn publish_progress(ui: &AppWindow, snap: &Snapshot) {
+    let ratio = if snap.duration_secs > 0.0 {
+        (snap.position_secs / snap.duration_secs).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    if (ui.get_progress() - ratio).abs() > 0.004 {
+        ui.set_progress(ratio);
+    }
+    let label = playback::format_duration(snap.position_secs.round().max(0.0) as u32);
+    if ui.get_time_current().as_str() != label {
+        ui.set_time_current(label.into());
+    }
+}
+
+fn maybe_scrobble(session: &mut Session, snap: &Snapshot) {
+    let Some(track) = session.current.clone() else {
+        return;
+    };
+    if !snap.playing {
+        return;
+    }
+    let position = snap.position_secs.round().max(0.0) as u32;
+    let Some(client) = session.client.clone() else {
+        return;
+    };
+    if !session.now_sent && position >= 1 {
+        session.now_sent = true;
+        let id = track.id.clone();
+        thread::spawn(move || {
+            let _ = client.scrobble(&id, false);
+        });
+    }
+    if !session.scrobbled && playback::should_scrobble(position, track.duration) {
+        session.scrobbled = true;
+        let Some(client) = session.client.clone() else {
+            return;
+        };
+        let id = track.id.clone();
+        thread::spawn(move || {
+            let _ = client.scrobble(&id, true);
+        });
+    }
+}
+
+fn push_mpris(session: &mut Session, snap: &Snapshot) {
+    let Some(controls) = session.mpris.as_mut() else {
+        return;
+    };
+    let (title, album, artist, duration) = match &session.current {
+        Some(track) => (
+            track.title.clone(),
+            track.album.clone(),
+            track.artist.clone(),
+            Some(Duration::from_secs(u64::from(track.duration))),
+        ),
+        None => (String::new(), String::new(), String::new(), None),
+    };
+    let cover = session.now_cover_url.clone();
+    crate::mpris::push(
+        controls,
+        crate::mpris::NowPlaying {
+            title: &title,
+            album: &album,
+            artist: &artist,
+            cover: &cover,
+            duration,
+            playing: snap.playing,
+            position: Duration::from_secs_f64(snap.position_secs.max(0.0)),
+            volume: f64::from(session.volume),
+        },
+    );
+}
+
+fn on_media_key(
+    ui: &AppWindow,
+    session: &Rc<RefCell<Session>>,
+    _models: &Models,
+    event: MediaControlEvent,
+) {
+    match event {
+        MediaControlEvent::Play => {
+            let playing = session.borrow().player.shared().snapshot().playing;
+            if !playing {
+                toggle_play(ui, session);
+            }
+        }
+        MediaControlEvent::Pause => {
+            let mut session = session.borrow_mut();
+            session.player.pause();
+            ui.set_playing(false);
+            session.mpris_dirty = true;
+        }
+        MediaControlEvent::Toggle => toggle_play(ui, session),
+        MediaControlEvent::Next => next_track(ui, session),
+        MediaControlEvent::Previous => previous(ui, session),
+        MediaControlEvent::Stop => stop_playback(ui, &mut session.borrow_mut()),
+        MediaControlEvent::Seek(SeekDirection::Forward) => seek_by(ui, session, 10.0),
+        MediaControlEvent::Seek(SeekDirection::Backward) => seek_by(ui, session, -10.0),
+        MediaControlEvent::SeekBy(SeekDirection::Forward, delta) => {
+            seek_by(ui, session, delta.as_secs_f64())
+        }
+        MediaControlEvent::SeekBy(SeekDirection::Backward, delta) => {
+            seek_by(ui, session, -delta.as_secs_f64())
+        }
+        MediaControlEvent::SetPosition(souvlaki::MediaPosition(position)) => {
+            seek_seconds(ui, &mut session.borrow_mut(), position.as_secs_f64());
+        }
+        MediaControlEvent::SetVolume(volume) => {
+            set_volume(ui, &mut session.borrow_mut(), volume as f32)
+        }
+        MediaControlEvent::Quit => {
+            let _ = slint::quit_event_loop();
+        }
+        MediaControlEvent::Raise | MediaControlEvent::OpenUri(_) => {}
+    }
+}
+
+fn seek_by(ui: &AppWindow, session: &Rc<RefCell<Session>>, delta: f64) {
+    let mut session = session.borrow_mut();
+    let position = session.player.shared().snapshot().position_secs + delta;
+    let duration = session
+        .current
+        .as_ref()
+        .map(|track| track.duration)
+        .unwrap_or(0) as f64;
+    let target = if duration > 0.0 {
+        position.clamp(0.0, duration)
+    } else {
+        position.max(0.0)
+    };
+    seek_seconds(ui, &mut session, target);
+}
+
+fn request_cover(session: &mut Session, id: &str) {
+    if id.is_empty() || session.images.contains_key(id) || !session.asked.insert(id.to_string()) {
+        return;
+    }
+    let Some(client) = session.client.clone() else {
+        session.asked.remove(id);
+        return;
+    };
+    let job = CoverJob {
+        client,
+        id: id.to_string(),
+        generation: session.cover_gen,
+    };
+    session
+        .cover_queue
+        .lock()
+        .expect("file des pochettes")
+        .push_back(job);
+    session.cover_cv.notify_one();
+}
+
+fn apply_cover(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, ready: CoverReady) {
+    if ready.generation != session.borrow().cover_gen {
+        return;
+    }
+    let image = rgba_to_slint(&ready.image);
+    paint(models, &ready.id, &image);
+    let mut session = session.borrow_mut();
+    session.images.insert(ready.id.clone(), image.clone());
+    if session.detail_cover_id == ready.id {
+        ui.set_detail_cover(image.clone());
+        ui.set_detail_has_cover(true);
+    }
+    if session.now_cover_id == ready.id {
+        ui.set_now_cover(image);
+        ui.set_now_has_cover(true);
+        session.now_cover_url = mpris_cover_url(&ready.id).unwrap_or_default();
+        session.mpris_dirty = true;
+    }
+}
+
+fn paint(models: &Models, id: &str, image: &slint::Image) {
+    for model in [&models.albums, &models.search_albums] {
+        for row in 0..model.row_count() {
+            if let Some(mut item) = model.row_data(row) {
+                if item.id.as_str() == id {
+                    item.cover = image.clone();
+                    item.has_cover = true;
+                    model.set_row_data(row, item);
+                }
+            }
+        }
+    }
+}
+
+fn flush_config(session: &mut Session) {
+    let config = Config {
+        server_url: session.server_url.clone(),
+        username: session.username.clone(),
+        volume: session.volume,
+        insecure_tls: session.insecure,
+    };
+    let _ = config::save_config(&config);
+    session.volume_dirty = false;
+    session.last_save = Instant::now();
+}
+
+fn mpris_cover_url(id: &str) -> Option<String> {
+    let path = covers::cached_cover_path(id)?;
+    let bytes = fs::read(&path).ok()?;
+    let ext = if bytes.starts_with(b"\x89PNG") {
+        "png"
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        "jpg"
+    } else {
+        return Some(file_url(&path));
+    };
+    let dest = path.with_extension(ext);
+    if !dest.exists() {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&dest)
+            .ok()?;
+        file.write_all(&bytes).ok()?;
+    }
+    Some(file_url(&dest))
+}
+
+fn file_url(path: &Path) -> String {
+    let mut encoded = String::from("file://");
+    for ch in path.to_string_lossy().chars() {
+        if ch == ' ' {
+            encoded.push_str("%20");
+        } else {
+            encoded.push(ch);
+        }
+    }
+    encoded
+}
+
+fn album_item(album: &Album, images: &HashMap<String, slint::Image>) -> AlbumItem {
+    let (r, g, b) = covers::tint(album.cover_id());
+    let mut item = AlbumItem {
+        id: album.id.clone().into(),
+        title: album.name.clone().into(),
+        artist: album.artist.clone().into(),
+        meta: card_meta(album).into(),
+        cover: slint::Image::default(),
+        has_cover: false,
+        tint: slint::Color::from_rgb_u8(r, g, b),
+    };
+    if let Some(image) = images.get(album.cover_id()) {
+        item.cover = image.clone();
+        item.has_cover = true;
+    }
+    item
+}
+
+fn card_meta(album: &Album) -> String {
+    let mut parts = Vec::new();
+    if album.year > 0 {
+        parts.push(album.year.to_string());
+    }
+    if album.song_count > 0 {
+        parts.push(playback::track_count_label(album.song_count));
+    }
+    parts.join(" · ")
+}
+
+fn track_item(track: &Track) -> TrackItem {
+    TrackItem {
+        id: track.id.clone().into(),
+        title: track.title.clone().into(),
+        artist: track.artist.clone().into(),
+        album: track.album.clone().into(),
+        duration: playback::format_duration(track.duration).into(),
+        number: if track.track == 0 {
+            String::new()
+        } else {
+            track.track.to_string()
+        }
+        .into(),
+    }
+}
+
+fn artist_items(artists: &[Artist]) -> Vec<ArtistItem> {
+    let mut previous = String::new();
+    artists
+        .iter()
+        .map(|artist| {
+            let letter = artist
+                .name
+                .chars()
+                .next()
+                .map(|ch| ch.to_uppercase().to_string())
+                .unwrap_or_else(|| "#".into());
+            let show_letter = letter != previous;
+            previous.clone_from(&letter);
+            let meta = if artist.album_count <= 1 {
+                format!("{} album", artist.album_count)
+            } else {
+                format!("{} albums", artist.album_count)
+            };
+            ArtistItem {
+                id: artist.id.clone().into(),
+                name: artist.name.clone().into(),
+                meta: meta.into(),
+                letter: letter.into(),
+                show_letter,
+            }
+        })
+        .collect()
+}
+
+fn playlist_item(playlist: &Playlist) -> PlaylistItem {
+    PlaylistItem {
+        id: playlist.id.clone().into(),
+        name: playlist.name.clone().into(),
+        meta: format!(
+            "{} · {}",
+            playback::track_count_label(playlist.song_count),
+            playback::format_duration(playlist.duration)
+        )
+        .into(),
+    }
+}
+
+fn rgba_to_slint(image: &RgbaImage) -> slint::Image {
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return slint::Image::default();
+    }
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
+    buffer.make_mut_bytes().copy_from_slice(image.as_raw());
+    slint::Image::from_rgba8(buffer)
+}
+
+fn capture(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir)
+        .map_err(|_| "Impossible de créer le dossier des captures.".to_string())?;
+    let ui = AppWindow::new().map_err(|err| err.to_string())?;
+    ui.window().set_size(slint::LogicalSize::new(1280.0, 800.0));
+    ui.set_server_url("http://127.0.0.1:4533".into());
+    ui.set_username("demo".into());
+    ui.set_volume(0.7);
+    ui.set_insecure_tls(false);
+
+    let catalog = loop_core::mock::screenshot_catalog();
+    let albums = catalog.albums;
+    let tracks = catalog.tracks;
+    let artists = catalog.artists;
+    let playlists = catalog.playlists;
+    let playlist_tracks = catalog.playlist_tracks;
+    let album_model = Rc::new(VecModel::from(
+        albums.iter().map(album_item_art).collect::<Vec<_>>(),
+    ));
+    let artist_model = Rc::new(VecModel::from(artist_items(&artists)));
+    let playlist_model = Rc::new(VecModel::from(
+        playlists.iter().map(playlist_item).collect::<Vec<_>>(),
+    ));
+    ui.set_albums(album_model.into());
+    ui.set_artists(artist_model.into());
+    ui.set_playlists(playlist_model.into());
+    ui.set_search_albums(Rc::new(VecModel::from(Vec::<AlbumItem>::new())).into());
+    ui.set_search_artists(Rc::new(VecModel::from(Vec::<ArtistItem>::new())).into());
+    ui.set_search_tracks(Rc::new(VecModel::from(Vec::<TrackItem>::new())).into());
+    ui.set_tracks(Rc::new(VecModel::from(Vec::<TrackItem>::new())).into());
+    ui.set_queue(Rc::new(VecModel::from(Vec::<TrackItem>::new())).into());
+
+    let demo_albums = Rc::new(albums);
+    let demo_tracks = Rc::new(tracks);
+    let demo_playlists = Rc::new(playlists);
+    let demo_playlist_tracks = Rc::new(playlist_tracks);
+    let dir = dir.to_path_buf();
+    let step = Rc::new(std::cell::Cell::new(0i32));
+    let ui_timer = ui.clone_strong();
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(480),
+        move || {
+            let current = step.get();
+            let outcome = match current {
+                0 => save_view(&ui_timer, &dir, "01-connexion.png"),
+                1 => {
+                    show_library_shot(&ui_timer, &demo_albums, &demo_tracks);
+                    Ok(())
+                }
+                2 => save_view(&ui_timer, &dir, "02-albums.png"),
+                3 => {
+                    show_detail_shot(&ui_timer, &demo_albums, &demo_tracks);
+                    Ok(())
+                }
+                4 => save_view(&ui_timer, &dir, "03-album.png"),
+                5 => {
+                    ui_timer.set_page(1);
+                    ui_timer.set_page_title("Artistes".into());
+                    Ok(())
+                }
+                6 => save_view(&ui_timer, &dir, "04-artistes.png"),
+                7 => {
+                    show_search_shot(&ui_timer, &demo_albums, &demo_tracks);
+                    Ok(())
+                }
+                8 => save_view(&ui_timer, &dir, "05-recherche.png"),
+                9 => {
+                    ui_timer.set_search_query("".into());
+                    ui_timer.set_page(2);
+                    ui_timer.set_page_title("Playlists".into());
+                    Ok(())
+                }
+                10 => save_view(&ui_timer, &dir, "06-playlists.png"),
+                11 => {
+                    show_queue_shot(&ui_timer, &demo_playlists, &demo_playlist_tracks);
+                    Ok(())
+                }
+                12 => save_view(&ui_timer, &dir, "07-file-attente.png"),
+                _ => {
+                    let _ = slint::quit_event_loop();
+                    Ok(())
+                }
+            };
+            if let Err(err) = outcome {
+                eprintln!("loop : {err}");
+                let _ = slint::quit_event_loop();
+            }
+            step.set(current + 1);
+        },
+    );
+
+    ui.show().map_err(|err| err.to_string())?;
+    slint::run_event_loop().map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn show_library_shot(ui: &AppWindow, albums: &[Album], tracks: &HashMap<String, Vec<Track>>) {
+    ui.set_logged_in(true);
+    ui.set_page(0);
+    ui.set_page_title("Albums".into());
+    ui.set_username("demo".into());
+    ui.set_has_more(false);
+    if let Some(album) = albums.first() {
+        if let Some(track) = tracks.get(&album.id).and_then(|list| list.first()) {
+            paint_now(ui, track, 0.36);
+        }
+    }
+}
+
+fn show_detail_shot(ui: &AppWindow, albums: &[Album], tracks: &HashMap<String, Vec<Track>>) {
+    let Some(album) = albums
+        .iter()
+        .find(|album| album.name == "Marée douce")
+        .or_else(|| albums.first())
+    else {
+        return;
+    };
+    let songs = tracks.get(&album.id).cloned().unwrap_or_default();
+    ui.set_page(5);
+    ui.set_page_title(album.name.clone().into());
+    ui.set_detail_title(album.name.clone().into());
+    ui.set_detail_subtitle(playback::album_meta(album).into());
+    let (r, g, b) = covers::tint(album.cover_id());
+    ui.set_detail_tint(slint::Color::from_rgb_u8(r, g, b));
+    ui.set_detail_cover(rgba_to_slint(&covers::artwork(album.cover_id())));
+    ui.set_detail_has_cover(true);
+    ui.set_tracks(
+        Rc::new(VecModel::from(
+            songs.iter().map(track_item).collect::<Vec<_>>(),
+        ))
+        .into(),
+    );
+    if let Some(track) = songs.first() {
+        paint_now(ui, track, 0.22);
+        ui.set_current_id(track.id.clone().into());
+    }
+}
+
+fn show_search_shot(ui: &AppWindow, albums: &[Album], tracks: &HashMap<String, Vec<Track>>) {
+    ui.set_page(3);
+    ui.set_page_title("Recherche".into());
+    ui.set_search_query("nord".into());
+    let found_albums: Vec<_> = albums
+        .iter()
+        .filter(|album| {
+            let name = album.name.to_lowercase();
+            let artist = album.artist.to_lowercase();
+            name.contains("nord") || artist.contains("nord") || name.contains("marée")
+        })
+        .cloned()
+        .collect();
+    let mut found_tracks = Vec::new();
+    for songs in tracks.values() {
+        for track in songs {
+            let title = track.title.to_lowercase();
+            if title.contains("nord") || track.artist.to_lowercase().contains("nord") {
+                found_tracks.push(track.clone());
+            }
+        }
+    }
+    found_tracks.truncate(3);
+    let artists = vec![Artist {
+        id: "ar-atlas".into(),
+        name: "Atlas Nord".into(),
+        album_count: 2,
+        cover_art: String::new(),
+    }];
+    ui.set_search_albums(
+        Rc::new(VecModel::from(
+            found_albums.iter().map(album_item_art).collect::<Vec<_>>(),
+        ))
+        .into(),
+    );
+    ui.set_search_artists(Rc::new(VecModel::from(artist_items(&artists))).into());
+    ui.set_search_tracks(
+        Rc::new(VecModel::from(
+            found_tracks.iter().map(track_item).collect::<Vec<_>>(),
+        ))
+        .into(),
+    );
+}
+
+fn show_queue_shot(
+    ui: &AppWindow,
+    playlists: &[Playlist],
+    playlist_tracks: &HashMap<String, Vec<Track>>,
+) {
+    let songs = playlists
+        .iter()
+        .find(|playlist| playlist.name == "Soirée calme")
+        .and_then(|playlist| playlist_tracks.get(&playlist.id))
+        .cloned()
+        .unwrap_or_default();
+    ui.set_page(4);
+    ui.set_page_title("File d'attente".into());
+    ui.set_search_query("".into());
+    ui.set_queue(
+        Rc::new(VecModel::from(
+            songs.iter().map(track_item).collect::<Vec<_>>(),
+        ))
+        .into(),
+    );
+    ui.set_queue_index(0);
+    ui.set_shuffle(true);
+    ui.set_repeat_mode(1);
+    if let Some(track) = songs.first() {
+        paint_now(ui, track, 0.58);
+        ui.set_current_id(track.id.clone().into());
+    }
+}
+
+fn paint_now(ui: &AppWindow, track: &Track, progress: f32) {
+    ui.set_now_title(track.title.clone().into());
+    ui.set_now_artist(track.artist.clone().into());
+    ui.set_playing(true);
+    ui.set_buffering(false);
+    ui.set_progress(progress);
+    ui.set_time_current(
+        playback::format_duration((track.duration as f32 * progress) as u32).into(),
+    );
+    ui.set_time_total(playback::format_duration(track.duration).into());
+    ui.set_now_cover(rgba_to_slint(&covers::artwork(track.cover_id())));
+    ui.set_now_has_cover(true);
+    let (r, g, b) = covers::tint(track.cover_id());
+    ui.set_now_tint(slint::Color::from_rgb_u8(r, g, b));
+}
+
+fn album_item_art(album: &Album) -> AlbumItem {
+    let mut item = album_item(album, &HashMap::new());
+    item.cover = rgba_to_slint(&covers::artwork(album.cover_id()));
+    item.has_cover = true;
+    item
+}
+
+fn save_view(ui: &AppWindow, dir: &Path, name: &str) -> Result<(), String> {
+    let buffer = ui.window().take_snapshot().map_err(|err| err.to_string())?;
+    let path = dir.join(name);
+    image::save_buffer(
+        &path,
+        buffer.as_bytes(),
+        buffer.width(),
+        buffer.height(),
+        image::ExtendedColorType::Rgba8,
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(())
+}
