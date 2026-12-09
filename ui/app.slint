@@ -326,48 +326,228 @@ component TrackRow inherits Rectangle {
     }
 }
 
-component SeekControl inherits Rectangle {
-    in property <float> value;
-    in-out property <bool> scrubbing;
-    callback changed(float);
-    callback released(float);
+// Icônes tracées d'après Lucide (licence ISC) : tracés SVG, pas des glyphes.
+component VectorIcon inherits Path {
+    in property <color> ink: #f4f6fb;
+    in property <bool> filled: false;
 
-    min-width: 80px;
-    horizontal-stretch: 1;
-    height: 22px;
-    property <float> shown: root.scrubbing ? scrub : root.value;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: root.filled ? root.ink : transparent;
+    stroke: root.filled ? transparent : root.ink;
+    stroke-width: root.filled ? 0px : 2.15px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
 
-    bar := Rectangle {
+component PlayerIcon inherits Rectangle {
+    in property <string> icon;
+    in property <bool> active: false;
+    in property <color> accent: #8b7cff;
+    in property <length> slot: 44px;
+    in property <string> label: "";
+    callback clicked();
+
+    width: root.slot;
+    height: root.slot;
+    accessible-role: button;
+    accessible-label: root.label;
+
+    property <bool> hot: area.has-hover;
+    property <bool> down: area.pressed;
+    property <length> face: root.down ? root.slot * 0.76 : (root.hot ? root.slot * 0.96 : root.slot * 0.84);
+    animate face { duration: 110ms; easing: ease-out; }
+    property <color> ink: root.active ? root.accent : (root.hot ? #f7f8fc : #d5dced);
+    animate ink { duration: 120ms; easing: ease; }
+
+    Rectangle {
+        width: root.face;
+        height: root.face;
+        x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        height: area.has-hover || root.scrubbing ? 8px : 6px;
-        width: 100%;
-        border-radius: 4px;
-        background: #2a3144;
-        animate height { duration: 120ms; }
+        border-radius: self.width / 2;
+        background: root.active ? root.accent.transparentize(root.hot ? 0.68 : 0.78) : (root.hot ? #222838 : transparent);
+        animate background { duration: 120ms; easing: ease; }
 
-        Rectangle {
-            width: parent.width * max(0, min(1, root.shown));
-            height: 100%;
-            border-radius: 4px;
-            background: #8b7cff;
+        VectorIcon {
+            commands: root.icon;
+            ink: root.ink;
+            width: min(28px, parent.width * 0.72);
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
         }
     }
 
+    Rectangle {
+        width: 5px;
+        height: 5px;
+        border-radius: 2.5px;
+        y: parent.height - 4px;
+        x: (parent.width - self.width) / 2;
+        background: root.accent;
+        opacity: root.active ? 1 : 0;
+        animate opacity { duration: 140ms; easing: ease; }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component PlayButton inherits Rectangle {
+    in property <bool> playing;
+    in property <color> accent: #8b7cff;
+    in property <length> slot: 76px;
+    callback clicked();
+
+    width: root.slot;
+    height: root.slot;
+    accessible-role: button;
+    accessible-label: root.playing ? "Pause" : "Lecture";
+
+    property <bool> hot: area.has-hover;
+    property <bool> down: area.pressed;
+    property <length> face: root.down ? root.slot * 0.74 : (root.hot ? root.slot * 0.94 : root.slot * 0.84);
+    animate face { duration: 120ms; easing: ease-out; }
+    property <float> play-amt: root.playing ? 1 : 0;
+    animate play-amt { duration: 150ms; easing: ease-in-out; }
+
+    Rectangle {
+        width: root.face + 10px;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: root.accent;
+        opacity: root.hot ? 0.34 : 0.18;
+        animate opacity { duration: 140ms; easing: ease; }
+    }
+
+    Rectangle {
+        width: root.face;
+        height: root.face;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: root.down ? root.accent.darker(0.1) : (root.hot ? root.accent.brighter(0.12) : root.accent);
+        animate background { duration: 120ms; easing: ease; }
+        drop-shadow-blur: root.hot ? 18px : 12px;
+        drop-shadow-offset-y: 3px;
+        drop-shadow-color: #00000088;
+
+        Path {
+            width: parent.width * 0.48;
+            height: self.width;
+            x: (parent.width - self.width) / 2 + 2px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            opacity: 1 - root.play-amt;
+            commands: "M 5 5 a 2 2 0 0 1 3.008 -1.728 l 11.997 6.998 a 2 2 0 0 1 0.003 3.458 l -12 7 A 2 2 0 0 1 5 19 z";
+            fill: #0c0e13;
+        }
+        Path {
+            width: parent.width * 0.46;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            opacity: root.play-amt;
+            commands: "M 6 4.5 H 9.4 V 19.5 H 6 Z M 14.6 4.5 H 18 V 19.5 H 14.6 Z";
+            fill: #0c0e13;
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SeekControl inherits Rectangle {
+    in property <float> value;
+    in-out property <bool> scrubbing;
+    in property <color> accent: #8b7cff;
+    in property <string> label: "";
+    callback changed(float);
+    callback released(float);
+
+    min-width: 64px;
+    horizontal-stretch: 1;
+    height: 32px;
+    accessible-role: slider;
+    accessible-label: root.label;
+
     property <float> scrub: 0;
+    property <bool> dragging: false;
+    property <bool> hot: area.has-hover || root.dragging || root.scrubbing;
+    property <float> shown: root.dragging ? root.scrub : max(0, min(1, root.value));
+    property <float> eased: root.shown;
+    animate eased { duration: (root.dragging || root.scrubbing) ? 0ms : 180ms; easing: linear; }
+    property <length> thickness: root.hot ? 11px : 7px;
+    animate thickness { duration: 140ms; easing: ease-out; }
+    property <length> knob: root.hot ? 18px : 14px;
+    animate knob { duration: 140ms; easing: ease-out; }
+
+    bar := Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: root.thickness;
+        width: 100%;
+        border-radius: self.height / 2;
+        background: root.hot ? #3a4258 : #2a3144;
+        animate background { duration: 140ms; easing: ease; }
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.eased;
+            height: 100%;
+            border-radius: self.height / 2;
+            background: @linear-gradient(90deg, root.accent, root.accent.brighter(0.18));
+        }
+    }
+
+    Rectangle {
+        width: root.knob;
+        height: root.knob;
+        border-radius: self.width / 2;
+        background: #f7f8fc;
+        border-width: 2px;
+        border-color: root.accent;
+        drop-shadow-blur: root.hot ? 8px : 4px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000099;
+        x: max(0px, min(parent.width - self.width, (parent.width - self.width) * root.eased));
+        y: (parent.height - self.height) / 2;
+    }
+
     area := TouchArea {
         mouse-cursor: pointer;
         pointer-event(event) => {
+            if (event.kind == PointerEventKind.cancel && root.dragging) {
+                root.dragging = false;
+                root.released(root.scrub);
+            }
             if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
-                root.scrub = max(0, min(1, self.mouse-x / self.width));
+                root.dragging = true;
+                root.scrub = max(0, min(1, self.mouse-x / max(self.width, 1px)));
                 root.changed(root.scrub);
             }
             if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
-                root.released(max(0, min(1, self.mouse-x / self.width)));
+                root.scrub = max(0, min(1, self.mouse-x / max(self.width, 1px)));
+                root.dragging = false;
+                root.released(root.scrub);
             }
         }
         moved => {
             if (self.pressed) {
-                root.scrub = max(0, min(1, self.mouse-x / self.width));
+                root.dragging = true;
+                root.scrub = max(0, min(1, self.mouse-x / max(self.width, 1px)));
                 root.changed(root.scrub);
             }
         }
@@ -424,6 +604,12 @@ export component AppWindow inherits Window {
     in-out property <string> time-current: "0:00";
     in-out property <string> time-total: "0:00";
     in-out property <float> volume: 0.85;
+    property <float> audible: 0.85;
+    changed volume => {
+        if (root.volume > 0.01) {
+            root.audible = root.volume;
+        }
+    }
     in-out property <bool> shuffle: false;
     in-out property <int> repeat-mode: 0;
     in-out property <string> current-id: "";
@@ -1018,115 +1204,197 @@ export component AppWindow inherits Window {
                 }
             }
 
-            Rectangle {
-                height: 108px;
-                background: #12151d;
+            player := Rectangle {
+                height: root.compact ? 128px : 152px;
+                property <color> accent: root.now-has-cover ? #8b7cff.mix(root.now-tint, 0.62) : #8b7cff;
+                property <color> wash: #12151d.mix(root.now-tint, root.now-has-cover ? (root.playing ? 0.9 : 0.95) : 1);
+                background: wash;
+                animate background { duration: 280ms; easing: ease; }
                 border-width: 1px;
                 border-color: #262c3c;
+                property <length> icon-slot: root.compact ? 40px : 44px;
+                property <length> play-slot: root.compact ? 64px : 76px;
+                property <string> icon-prev: "M 17.971 4.285 A 2 2 0 0 1 21 6 v 12 a 2 2 0 0 1 -3.029 1.715 l -9.997 -5.998 a 2 2 0 0 1 -0.003 -3.432 z M 3 20 V 4";
+                property <string> icon-next: "M 21 4 v 16 M 6.029 4.285 A 2 2 0 0 0 3 6 v 12 a 2 2 0 0 0 3.029 1.715 l 9.997 -5.998 a 2 2 0 0 0 0.003 -3.432 z";
+                property <string> icon-shuffle: "M 18 14 L 22 18 L 18 22 M 18 2 L 22 6 L 18 10 M 2 18 h 1.973 a 4 4 0 0 0 3.3 -1.7 l 5.454 -8.6 a 4 4 0 0 1 3.3 -1.7 H 22 M 2 6 h 1.972 a 4 4 0 0 1 3.6 2.2 M 22 18 h -6.041 a 4 4 0 0 1 -3.3 -1.8 l -0.359 -0.45";
+                property <string> icon-repeat: "M 17 2 L 21 6 L 17 10 M 3 11 v -1 a 4 4 0 0 1 4 -4 h 14 M 7 22 L 3 18 L 7 14 M 21 13 v 1 a 4 4 0 0 1 -4 4 H 3";
+                property <string> icon-repeat-one: player.icon-repeat + " M 11 10 h 1 v 4";
+                property <string> icon-queue: "M 16 5 H 3 M 11 12 H 3 M 11 19 H 3 M 21 16 V 5 M 21 16 A 3 3 0 1 1 15 16 A 3 3 0 1 1 21 16";
+                property <string> icon-speaker: "M 11 4.702 a 0.705 0.705 0 0 0 -1.203 -0.498 L 6.413 7.587 A 1.4 1.4 0 0 1 5.416 8 H 3 a 1 1 0 0 0 -1 1 v 6 a 1 1 0 0 0 1 1 h 2.416 a 1.4 1.4 0 0 1 0.997 0.413 l 3.383 3.384 A 0.705 0.705 0 0 0 11 19.298 z";
+                property <string> icon-volume: root.volume <= 0.001
+                    ? player.icon-speaker + " M 16.5 9.5 L 21.5 14.5 M 21.5 9.5 L 16.5 14.5"
+                    : root.volume < 0.5
+                        ? player.icon-speaker + " M 16 9 a 5 5 0 0 1 0 6"
+                        : player.icon-speaker + " M 16 9 a 5 5 0 0 1 0 6 M 19.364 18.364 a 9 9 0 0 0 0 -12.728";
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    height: 2px;
+                    width: 100%;
+                    background: player.accent.transparentize(root.playing ? 0.42 : 0.78);
+                    animate background { duration: 280ms; easing: ease; }
+                }
+
                 HorizontalLayout {
-                    padding-top: 14px;
-                    padding-bottom: 14px;
-                    padding-left: 18px;
-                    padding-right: 18px;
-                    spacing: 16px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    padding-left: root.compact ? 14px : 22px;
+                    padding-right: root.compact ? 14px : 22px;
+                    spacing: root.compact ? 12px : 20px;
                     cross-axis-alignment: center;
-                    CoverArt {
-                        width: 72px;
-                        height: 72px;
-                        cover: root.now-cover;
-                        has-cover: root.now-has-cover;
-                        tint: root.now-tint;
-                        mark: root.now-title;
-                        radius: 12px;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        width: root.compact ? 120px : 190px;
-                        Text {
-                            text: root.now-title;
-                            color: #f4f6fb;
-                            font-size: 14px;
-                            font-weight: 700;
-                            overflow: elide;
+
+                    HorizontalLayout {
+                        width: root.compact ? 210px : 330px;
+                        spacing: root.compact ? 12px : 16px;
+                        cross-axis-alignment: center;
+                        CoverArt {
+                            width: root.compact ? 74px : 100px;
+                            height: self.width;
+                            cover: root.now-cover;
+                            has-cover: root.now-has-cover;
+                            tint: root.now-tint;
+                            mark: root.now-title;
+                            radius: root.compact ? 14px : 18px;
+                            border-width: 1px;
+                            border-color: #ffffff24;
+                            drop-shadow-blur: 14px;
+                            drop-shadow-offset-y: 4px;
+                            drop-shadow-color: #00000066;
                         }
-                        Text {
-                            text: root.buffering ? "Mise en mémoire tampon…" : root.now-artist;
-                            color: root.buffering ? #5ee0c5 : #8d95a8;
-                            font-size: 12px;
-                            overflow: elide;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: root.now-title;
+                                color: #f4f6fb;
+                                font-size: root.compact ? 16px : 20px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.buffering ? "Mise en mémoire tampon…" : root.now-artist;
+                                color: root.buffering ? #5ee0c5 : #c5cedf;
+                                font-size: root.compact ? 13px : 15px;
+                                font-weight: root.buffering ? 600 : 400;
+                                overflow: elide;
+                            }
                         }
                     }
+
                     VerticalLayout {
-                        alignment: center;
-                        spacing: 6px;
                         horizontal-stretch: 1;
-                        HorizontalLayout {
-                            alignment: center;
-                            spacing: 8px;
-                            height: 44px;
-                            Rectangle {
-                                width: 36px; height: 36px; border-radius: 18px;
-                                background: prev.has-hover ? #222838 : transparent;
-                                Text { text: "⏮"; color: #f4f6fb; horizontal-alignment: center; vertical-alignment: center; }
-                                prev := TouchArea { mouse-cursor: pointer; clicked => { root.prev(); } }
-                            }
-                            Rectangle {
-                                width: 48px; height: 48px; border-radius: 24px;
-                                background: play.has-hover ? #9d90ff : #8b7cff;
-                                animate background { duration: 120ms; }
-                                Text {
-                                    text: root.playing ? "❚❚" : "▶";
-                                    color: #0c0e13;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                                play := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-play(); } }
-                            }
-                            Rectangle {
-                                width: 36px; height: 36px; border-radius: 18px;
-                                background: nxt.has-hover ? #222838 : transparent;
-                                Text { text: "⏭"; color: #f4f6fb; horizontal-alignment: center; vertical-alignment: center; }
-                                nxt := TouchArea { mouse-cursor: pointer; clicked => { root.next-track(); } }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: root.time-current; color: #8d95a8; font-size: 11px; width: 42px; horizontal-alignment: right; }
-                            SeekControl {
-                                horizontal-stretch: 1;
-                                value: root.progress;
-                                scrubbing <=> root.scrubbing;
-                                changed(value) => { root.scrubbing = true; }
-                                released(value) => { root.scrubbing = false; root.seek(value); }
-                            }
-                            Text { text: root.time-total; color: #8d95a8; font-size: 11px; width: 42px; }
-                        }
-                    }
-                    VerticalLayout {
                         alignment: center;
-                        spacing: 8px;
-                        width: root.compact ? 92px : 150px;
+                        spacing: 2px;
                         HorizontalLayout {
-                            spacing: 6px;
                             alignment: center;
-                            Chip { label: root.shuffle ? "Aléatoire" : "Ordre"; active: root.shuffle; clicked => { root.toggle-shuffle(); } }
-                            Chip {
-                                label: root.repeat-mode == 1 ? "Tout" : root.repeat-mode == 2 ? "1" : "Répéter";
+                            spacing: root.compact ? 2px : 6px;
+                            height: player.play-slot;
+                            PlayerIcon {
+                                slot: player.icon-slot;
+                                icon: player.icon-shuffle;
+                                active: root.shuffle;
+                                accent: player.accent;
+                                label: root.shuffle ? "Lecture aléatoire activée" : "Lecture aléatoire";
+                                clicked => { root.toggle-shuffle(); }
+                            }
+                            PlayerIcon {
+                                slot: player.icon-slot;
+                                icon: player.icon-prev;
+                                accent: player.accent;
+                                label: "Piste précédente";
+                                clicked => { root.prev(); }
+                            }
+                            PlayButton {
+                                slot: player.play-slot;
+                                playing: root.playing;
+                                accent: player.accent;
+                                clicked => { root.toggle-play(); }
+                            }
+                            PlayerIcon {
+                                slot: player.icon-slot;
+                                icon: player.icon-next;
+                                accent: player.accent;
+                                label: "Piste suivante";
+                                clicked => { root.next-track(); }
+                            }
+                            PlayerIcon {
+                                slot: player.icon-slot;
+                                icon: root.repeat-mode == 2 ? player.icon-repeat-one : player.icon-repeat;
                                 active: root.repeat-mode != 0;
+                                accent: player.accent;
+                                label: root.repeat-mode == 1 ? "Répéter tout" : root.repeat-mode == 2 ? "Répéter un titre" : "Répéter";
                                 clicked => { root.cycle-repeat(); }
                             }
                         }
                         HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: "Vol"; color: #8d95a8; font-size: 11px; width: 28px; vertical-alignment: center; }
+                            spacing: 12px;
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: root.time-current;
+                                color: #e6ebf6;
+                                font-size: root.compact ? 12px : 13px;
+                                font-weight: 600;
+                                width: root.compact ? 46px : 54px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
                             SeekControl {
                                 horizontal-stretch: 1;
-                                value: root.volume;
-                                scrubbing: false;
-                                changed(value) => { root.volume-changed(value); }
-                                released(value) => { root.volume-changed(value); }
+                                value: root.progress;
+                                accent: player.accent;
+                                label: "Position de lecture";
+                                scrubbing <=> root.scrubbing;
+                                changed(value) => { root.scrubbing = true; }
+                                released(value) => { root.scrubbing = false; root.seek(value); }
                             }
+                            Text {
+                                text: root.time-total;
+                                color: #e6ebf6;
+                                font-size: root.compact ? 12px : 13px;
+                                font-weight: 600;
+                                width: root.compact ? 46px : 54px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        width: root.compact ? 168px : 228px;
+                        spacing: root.compact ? 4px : 8px;
+                        cross-axis-alignment: center;
+                        PlayerIcon {
+                            slot: player.icon-slot;
+                            icon: player.icon-queue;
+                            active: root.page == 4;
+                            accent: player.accent;
+                            label: "File d'attente";
+                            clicked => { root.navigate(root.page == 4 ? 0 : 4); }
+                        }
+                        PlayerIcon {
+                            slot: player.icon-slot;
+                            icon: player.icon-volume;
+                            accent: player.accent;
+                            label: root.volume <= 0.001 ? "Rétablir le volume" : "Couper le son";
+                            clicked => {
+                                if (root.volume <= 0.001) {
+                                    root.volume-changed(root.audible < 0.05 ? 0.85 : root.audible);
+                                } else {
+                                    root.volume-changed(0);
+                                }
+                            }
+                        }
+                        SeekControl {
+                            horizontal-stretch: 1;
+                            value: root.volume;
+                            accent: player.accent;
+                            label: "Volume";
+                            scrubbing: false;
+                            changed(value) => { root.volume-changed(value); }
+                            released(value) => { root.volume-changed(value); }
                         }
                     }
                 }
