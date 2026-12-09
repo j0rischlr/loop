@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use crate::models::Track;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -303,6 +305,122 @@ pub fn insert_at(len: usize, index: usize, after_current: bool) -> usize {
     (index + 1).min(len)
 }
 
+/// Colonne triable du tableau de titres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailColumn {
+    Title = 1,
+    Duration = 2,
+    Album = 3,
+    Genre = 4,
+    Year = 5,
+}
+
+impl DetailColumn {
+    pub fn from_i32(value: i32) -> Option<Self> {
+        match value {
+            1 => Some(Self::Title),
+            2 => Some(Self::Duration),
+            3 => Some(Self::Album),
+            4 => Some(Self::Genre),
+            5 => Some(Self::Year),
+            _ => None,
+        }
+    }
+
+    pub fn as_i32(self) -> i32 {
+        self as i32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortDir {
+    Asc,
+    Desc,
+}
+
+/// `column` absent : ordre d'origine (piste ou playlist).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetailSort {
+    pub column: Option<DetailColumn>,
+    pub dir: SortDir,
+}
+
+impl Default for DetailSort {
+    fn default() -> Self {
+        Self {
+            column: None,
+            dir: SortDir::Asc,
+        }
+    }
+}
+
+/// Premier clic croissant, deuxième décroissant, troisième retour à l'ordre d'origine.
+pub fn cycle_column(sort: DetailSort, column: DetailColumn) -> DetailSort {
+    match (sort.column, sort.dir) {
+        (Some(current), SortDir::Asc) if current == column => DetailSort {
+            column: Some(column),
+            dir: SortDir::Desc,
+        },
+        (Some(current), SortDir::Desc) if current == column => DetailSort::default(),
+        _ => DetailSort {
+            column: Some(column),
+            dir: SortDir::Asc,
+        },
+    }
+}
+
+/// Indices dans l'ordre affiché. Les valeurs manquantes (texte vide, année absente) restent en fin.
+pub fn sort_indices(tracks: &[Track], sort: DetailSort) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..tracks.len()).collect();
+    let Some(column) = sort.column else {
+        return order;
+    };
+    order.sort_by(|&left, &right| {
+        compare_column(&tracks[left], &tracks[right], column, sort.dir).then(left.cmp(&right))
+    });
+    order
+}
+
+fn compare_column(left: &Track, right: &Track, column: DetailColumn, dir: SortDir) -> Ordering {
+    match column {
+        DetailColumn::Title => cmp_text(&left.title, &right.title, dir),
+        DetailColumn::Album => cmp_text(&left.album, &right.album, dir),
+        DetailColumn::Genre => cmp_text(&left.genre, &right.genre, dir),
+        DetailColumn::Year => cmp_missing(
+            left.year <= 0,
+            right.year <= 0,
+            directed(left.year.cmp(&right.year), dir),
+        ),
+        DetailColumn::Duration => directed(left.duration.cmp(&right.duration), dir),
+    }
+}
+
+fn cmp_text(left: &str, right: &str, dir: SortDir) -> Ordering {
+    let left_missing = left.trim().is_empty();
+    let right_missing = right.trim().is_empty();
+    cmp_missing(
+        left_missing,
+        right_missing,
+        directed(left.to_lowercase().cmp(&right.to_lowercase()), dir),
+    )
+}
+
+fn directed(ordering: Ordering, dir: SortDir) -> Ordering {
+    match dir {
+        SortDir::Asc => ordering,
+        SortDir::Desc => ordering.reverse(),
+    }
+}
+
+fn cmp_missing(left_missing: bool, right_missing: bool, present: Ordering) -> Ordering {
+    match (left_missing, right_missing) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => present,
+    }
+}
+
 pub fn index_of(tracks: &[Track], id: &str) -> usize {
     tracks.iter().position(|track| track.id == id).unwrap_or(0)
 }
@@ -402,6 +520,59 @@ mod tests {
         };
         assert_eq!(track.artists_label(), "Les Rives, Clara Lune");
         assert_eq!(track_tech(&track), "FLAC · 896 kb/s · 3 lectures");
+    }
+
+    #[test]
+    fn column_sort_cycles_and_keeps_missing_values_last() {
+        let tracks = vec![
+            row("0", "B", "Sel", "Pop", 2020, 10),
+            row("1", "a", "Nuit", "", 0, 30),
+            row("2", "A", "", "Jazz", 2024, 20),
+            row("3", "c", "Bois", "Pop", 2020, 5),
+        ];
+        let none = DetailSort::default();
+        assert_eq!(sort_indices(&tracks, none), vec![0, 1, 2, 3]);
+
+        let title = cycle_column(none, DetailColumn::Title);
+        assert_eq!(title.dir, SortDir::Asc);
+        assert_eq!(sort_indices(&tracks, title), vec![1, 2, 0, 3]);
+        let title = cycle_column(title, DetailColumn::Title);
+        assert_eq!(title.dir, SortDir::Desc);
+        assert_eq!(sort_indices(&tracks, title), vec![3, 0, 1, 2]);
+        let title = cycle_column(title, DetailColumn::Title);
+        assert_eq!(title.column, None);
+        assert_eq!(sort_indices(&tracks, title), vec![0, 1, 2, 3]);
+
+        let genre = cycle_column(title, DetailColumn::Genre);
+        assert_eq!(sort_indices(&tracks, genre), vec![2, 0, 3, 1]);
+        let genre = cycle_column(genre, DetailColumn::Genre);
+        assert_eq!(sort_indices(&tracks, genre), vec![0, 3, 2, 1]);
+
+        let year = DetailSort {
+            column: Some(DetailColumn::Year),
+            dir: SortDir::Desc,
+        };
+        assert_eq!(sort_indices(&tracks, year), vec![2, 0, 3, 1]);
+        let duration = DetailSort {
+            column: Some(DetailColumn::Duration),
+            dir: SortDir::Asc,
+        };
+        assert_eq!(sort_indices(&tracks, duration), vec![3, 0, 2, 1]);
+        let switched = cycle_column(duration, DetailColumn::Album);
+        assert_eq!(switched.column, Some(DetailColumn::Album));
+        assert_eq!(switched.dir, SortDir::Asc);
+        assert_eq!(sort_indices(&tracks, switched), vec![3, 1, 0, 2]);
+    }
+
+    fn row(id: &str, title: &str, album: &str, genre: &str, year: i32, duration: u32) -> Track {
+        Track {
+            title: title.into(),
+            album: album.into(),
+            genre: genre.into(),
+            year,
+            duration,
+            ..sample(id)
+        }
     }
 
     fn sample(id: &str) -> Track {

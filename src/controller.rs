@@ -92,13 +92,6 @@ struct CoverReady {
     image: RgbaImage,
 }
 
-#[derive(Clone)]
-enum DetailReload {
-    None,
-    Album(String),
-    Playlist(String),
-}
-
 struct Session {
     tx: std::sync::mpsc::Sender<UiEvent>,
     client: Option<SubsonicClient>,
@@ -119,10 +112,8 @@ struct Session {
     artist_albums: Vec<Album>,
     detail_tracks: Vec<Track>,
     detail_source: Vec<Track>,
-    detail_filter: String,
-    detail_sort: u8,
+    detail_sort: playback::DetailSort,
     detail_positions: bool,
-    detail_reload: DetailReload,
     detail_cover_id: String,
     search_tracks: Vec<Track>,
     queue: Vec<Track>,
@@ -239,10 +230,8 @@ fn launch() -> Result<(), String> {
         artist_albums: Vec::new(),
         detail_tracks: Vec::new(),
         detail_source: Vec::new(),
-        detail_filter: String::new(),
-        detail_sort: 0,
+        detail_sort: playback::DetailSort::default(),
         detail_positions: false,
-        detail_reload: DetailReload::None,
         detail_cover_id: String::new(),
         search_tracks: Vec::new(),
         queue: Vec::new(),
@@ -495,38 +484,15 @@ fn wire(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Rc<Models>) {
     let ui_sort = ui.clone_strong();
     let session_sort = session.clone();
     let models_sort = models.clone();
-    ui.on_detail_sort(move || {
+    ui.on_detail_column(move |column| {
+        let Some(column) = playback::DetailColumn::from_i32(column) else {
+            return;
+        };
         {
             let mut session = session_sort.borrow_mut();
-            session.detail_sort = (session.detail_sort + 1) % 4;
+            session.detail_sort = playback::cycle_column(session.detail_sort, column);
         }
         apply_detail_view(&ui_sort, &session_sort, &models_sort);
-    });
-
-    let ui_filter = ui.clone_strong();
-    let session_filter = session.clone();
-    let models_filter = models.clone();
-    ui.on_detail_filter_changed(move |text| {
-        session_filter.borrow_mut().detail_filter = text.to_string();
-        apply_detail_view(&ui_filter, &session_filter, &models_filter);
-    });
-
-    let ui_refresh = ui.clone_strong();
-    let session_refresh = session.clone();
-    ui.on_detail_refresh(move || {
-        let reload = session_refresh.borrow().detail_reload.clone();
-        match reload {
-            DetailReload::Album(id) => {
-                open_album(&ui_refresh, &session_refresh, id, PlayIntent::View);
-            }
-            DetailReload::Playlist(id) => open_playlist(&ui_refresh, &session_refresh, id),
-            DetailReload::None => {}
-        }
-    });
-
-    let ui_edit = ui.clone_strong();
-    ui.on_detail_edit(move || {
-        ui_edit.set_detail_note("La modification n'est pas disponible.".into());
     });
 
     let ui_track = ui.clone_strong();
@@ -1075,7 +1041,6 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                         detail.songs.clone(),
                         DetailOpen {
                             positions: false,
-                            reload: DetailReload::Album(detail.album.id.clone()),
                             fetch_cover: true,
                         },
                     );
@@ -1143,7 +1108,6 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                         detail.songs,
                         DetailOpen {
                             positions: true,
-                            reload: DetailReload::Playlist(playlist.id.clone()),
                             fetch_cover: fetch,
                         },
                     );
@@ -1226,7 +1190,6 @@ fn publish_header(ui: &AppWindow, copy: &playback::DetailCopy) {
     ui.set_detail_extra(copy.extra.clone().into());
     ui.set_detail_comment(copy.comment.clone().into());
     ui.set_detail_mark(loop_core::models::artist_initials(&copy.title).into());
-    ui.set_detail_note("".into());
     let section = match copy.kind.as_str() {
         "PLAYLIST" => 2,
         "ARTISTE" => 1,
@@ -1237,7 +1200,6 @@ fn publish_header(ui: &AppWindow, copy: &playback::DetailCopy) {
 
 struct DetailOpen {
     positions: bool,
-    reload: DetailReload,
     fetch_cover: bool,
 }
 
@@ -1259,8 +1221,8 @@ fn show_detail(
     ui.set_page(5);
     ui.set_page_title(copy.title.clone().into());
     ui.set_detail_tint(slint::Color::from_rgb_u8(tint_r, tint_g, tint_b));
-    ui.set_detail_filter("".into());
-    ui.set_detail_sort_label("Ordre".into());
+    ui.set_detail_sort_column(0);
+    ui.set_detail_sort_desc(false);
     let cached = session.borrow().images.get(cover_id).cloned();
     if let Some(image) = cached {
         ui.set_detail_cover(image);
@@ -1273,10 +1235,8 @@ fn show_detail(
         session.page = 5;
         session.detail_source = songs;
         session.detail_tracks.clear();
-        session.detail_filter.clear();
-        session.detail_sort = 0;
+        session.detail_sort = playback::DetailSort::default();
         session.detail_positions = open.positions;
-        session.detail_reload = open.reload;
         session.detail_cover_id = cover_id.to_string();
         if open.fetch_cover {
             request_cover(&mut session, cover_id);
@@ -1286,63 +1246,23 @@ fn show_detail(
 }
 
 fn apply_detail_view(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models) {
-    let (sort, positions, images, mut indexed) = {
+    let (sort, positions, images, source) = {
         let session = session.borrow();
-        let filter = session.detail_filter.to_lowercase();
-        let indexed = session
-            .detail_source
-            .iter()
-            .cloned()
-            .enumerate()
-            .filter(|(_, track)| {
-                if filter.is_empty() {
-                    return true;
-                }
-                let hay = format!(
-                    "{} {} {} {}",
-                    track.title,
-                    track.artists_label(),
-                    track.album,
-                    track.genre
-                )
-                .to_lowercase();
-                hay.contains(&filter)
-            })
-            .collect::<Vec<_>>();
         (
             session.detail_sort,
             session.detail_positions,
             session.images.clone(),
-            indexed,
+            session.detail_source.clone(),
         )
     };
-    match sort {
-        1 => indexed.sort_by(|left, right| {
-            left.1
-                .title
-                .to_lowercase()
-                .cmp(&right.1.title.to_lowercase())
-        }),
-        2 => indexed.sort_by(|left, right| {
-            left.1
-                .artists_label()
-                .to_lowercase()
-                .cmp(&right.1.artists_label().to_lowercase())
-        }),
-        3 => indexed.sort_by(|left, right| {
-            left.1
-                .year
-                .cmp(&right.1.year)
-                .then(left.0.cmp(&right.0))
-        }),
-        _ => {}
-    }
-    let labels = ["Ordre", "Titre", "Artiste", "Année"];
-    ui.set_detail_sort_label(labels[usize::from(sort).min(labels.len() - 1)].into());
+    let order = playback::sort_indices(&source, sort);
+    ui.set_detail_sort_column(sort.column.map(playback::DetailColumn::as_i32).unwrap_or(0));
+    ui.set_detail_sort_desc(sort.column.is_some() && sort.dir == playback::SortDir::Desc);
     let mut covers = Vec::new();
-    let items = indexed
+    let items = order
         .iter()
-        .map(|(index, track)| {
+        .map(|index| {
+            let track = &source[*index];
             let mut item = track_item(track);
             if positions || track.track == 0 {
                 item.number = ((*index as i32) + 1).to_string().into();
@@ -1359,7 +1279,7 @@ fn apply_detail_view(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Mo
         .collect::<Vec<_>>();
     models.tracks.set_vec(items);
     let mut session = session.borrow_mut();
-    session.detail_tracks = indexed.into_iter().map(|(_, track)| track).collect();
+    session.detail_tracks = order.into_iter().map(|index| source[index].clone()).collect();
     for id in covers {
         request_cover(&mut session, &id);
     }
@@ -1378,7 +1298,6 @@ fn enqueue(
     let empty = session.borrow().queue.is_empty();
     if empty {
         start_queue(ui, session, models, tracks, 0, Some(false));
-        ui.set_detail_note("Lecture lancée.".into());
         return;
     }
     let mut session = session.borrow_mut();
@@ -1390,11 +1309,6 @@ fn enqueue(
     models
         .queue
         .set_vec(session.queue.iter().map(track_item).collect::<Vec<_>>());
-    ui.set_detail_note(if after_current {
-        "Ajouté à la suite.".into()
-    } else {
-        "Ajouté à la file.".into()
-    });
 }
 
 fn start_queue(
@@ -2309,8 +2223,8 @@ fn show_detail_shot(ui: &AppWindow, albums: &[Album], tracks: &HashMap<String, V
     ui.set_page(5);
     ui.set_page_title(album.name.clone().into());
     publish_header(ui, &playback::album_header(album));
-    ui.set_detail_sort_label("Ordre".into());
-    ui.set_detail_filter("".into());
+    ui.set_detail_sort_column(0);
+    ui.set_detail_sort_desc(false);
     let (r, g, b) = covers::tint(album.cover_id());
     ui.set_detail_tint(slint::Color::from_rgb_u8(r, g, b));
     ui.set_detail_cover(rgba_to_slint(&covers::artwork(album.cover_id())));
@@ -2376,14 +2290,19 @@ fn show_playlist_shot(
     ui.set_page(5);
     ui.set_page_title(playlist.name.clone().into());
     publish_header(ui, &playback::playlist_header(playlist));
-    ui.set_detail_sort_label("Ordre".into());
-    ui.set_detail_filter("".into());
+    let by_title = playback::DetailSort {
+        column: Some(playback::DetailColumn::Title),
+        dir: playback::SortDir::Asc,
+    };
+    ui.set_detail_sort_column(playback::DetailColumn::Title.as_i32());
+    ui.set_detail_sort_desc(false);
     let key = playlist.image_key();
     let (r, g, b) = covers::tint(&key);
     ui.set_detail_tint(slint::Color::from_rgb_u8(r, g, b));
     ui.set_detail_cover(rgba_to_slint(&covers::artwork(&key)));
     ui.set_detail_has_cover(true);
-    ui.set_tracks(Rc::new(VecModel::from(track_items_art(&songs, true))).into());
+    let order = playback::sort_indices(&songs, by_title);
+    ui.set_tracks(Rc::new(VecModel::from(track_items_ordered(&songs, &order, true))).into());
     if let Some(track) = songs.first() {
         paint_now(ui, track, 0.4);
         ui.set_current_id(track.id.clone().into());
@@ -2391,13 +2310,18 @@ fn show_playlist_shot(
 }
 
 fn track_items_art(songs: &[Track], positions: bool) -> Vec<TrackItem> {
-    songs
+    let order: Vec<usize> = (0..songs.len()).collect();
+    track_items_ordered(songs, &order, positions)
+}
+
+fn track_items_ordered(songs: &[Track], order: &[usize], positions: bool) -> Vec<TrackItem> {
+    order
         .iter()
-        .enumerate()
-        .map(|(index, track)| {
+        .map(|index| {
+            let track = &songs[*index];
             let mut item = track_item(track);
             if positions {
-                item.number = ((index as i32) + 1).to_string().into();
+                item.number = ((*index as i32) + 1).to_string().into();
             }
             let cover_id = track.cover_id();
             if !cover_id.is_empty() {
