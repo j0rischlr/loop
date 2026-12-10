@@ -62,6 +62,10 @@ enum UiEvent {
         token: u64,
         result: Result<loop_core::models::ArtistDetail, String>,
     },
+    ArtistTracks {
+        token: u64,
+        songs: Vec<Track>,
+    },
     Playlist {
         token: u64,
         result: Result<loop_core::models::PlaylistDetail, String>,
@@ -110,6 +114,7 @@ struct Session {
     playlists: Vec<Playlist>,
     artist_name: String,
     artist_albums: Vec<Album>,
+    artist_tracks: Vec<Track>,
     detail_tracks: Vec<Track>,
     detail_source: Vec<Track>,
     detail_sort: playback::DetailSort,
@@ -228,6 +233,7 @@ fn launch() -> Result<(), String> {
         playlists: Vec::new(),
         artist_name: String::new(),
         artist_albums: Vec::new(),
+        artist_tracks: Vec::new(),
         detail_tracks: Vec::new(),
         detail_source: Vec::new(),
         detail_sort: playback::DetailSort::default(),
@@ -454,9 +460,23 @@ fn wire(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Rc<Models>) {
     let session_tracks = session.clone();
     let models_tracks = models.clone();
     ui.on_play_tracks(move |mode| {
-        let tracks = session_tracks.borrow().detail_tracks.clone();
+        let page = ui_tracks.get_page();
+        let tracks = {
+            let session = session_tracks.borrow();
+            if page == 6 {
+                session.artist_tracks.clone()
+            } else {
+                session.detail_tracks.clone()
+            }
+        };
         if tracks.is_empty() {
-            ui_tracks.set_error("Aucun titre à lire.".into());
+            ui_tracks.set_error(
+                if page == 6 {
+                    "Les titres de l'artiste sont encore en cours de chargement.".into()
+                } else {
+                    "Aucun titre à lire.".into()
+                },
+            );
             return;
         }
         if mode == -2 || mode == -3 {
@@ -1059,15 +1079,25 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
             }
             match result {
                 Ok(detail) => {
-                    let copy = playback::artist_header(&detail.artist.name, detail.artist.album_count);
+                    let songs: u32 = detail.albums.iter().map(|album| album.song_count).sum();
+                    let copy = playback::artist_header(&detail.artist.name, detail.albums.len() as u32, songs);
                     publish_header(ui, &copy);
                     let key = detail.artist.portrait_key();
                     let (tint_r, tint_g, tint_b) = covers::tint(&key);
                     ui.set_detail_tint(slint::Color::from_rgb_u8(tint_r, tint_g, tint_b));
+                    ui.set_detail_has_backdrop(false);
                     let cached = session.borrow().images.get(&key).cloned();
                     if let Some(image) = cached {
                         ui.set_detail_cover(image);
                         ui.set_detail_has_cover(true);
+                        if let Some(path) = covers::cached_cover_path(&key) {
+                            if let Ok(bytes) = std::fs::read(&path) {
+                                if let Ok(raw) = covers::decode_image(&bytes) {
+                                    ui.set_detail_backdrop(rgba_to_slint(&covers::soften(&raw)));
+                                    ui.set_detail_has_backdrop(true);
+                                }
+                            }
+                        }
                     } else {
                         ui.set_detail_has_cover(false);
                     }
@@ -1075,10 +1105,26 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                         let mut session = session.borrow_mut();
                         session.artist_name = detail.artist.name.clone();
                         session.artist_albums = detail.albums.clone();
+                        session.artist_tracks.clear();
                         session.page = 6;
                         session.back_page = 1;
-                        session.detail_cover_id = key;
+                        session.detail_cover_id = key.clone();
                         request_artist_image(&mut session, &detail.artist);
+                        let ids: Vec<String> = detail.albums.iter().map(|album| album.id.clone()).collect();
+                        let client = session.client.clone();
+                        let tx = session.tx.clone();
+                        let token = session.token_artist;
+                        if let Some(client) = client {
+                            thread::spawn(move || {
+                                let mut songs = Vec::new();
+                                for id in ids {
+                                    if let Ok(album) = client.album(&id) {
+                                        songs.extend(album.songs);
+                                    }
+                                }
+                                let _ = tx.send(UiEvent::ArtistTracks { token, songs });
+                            });
+                        }
                     }
                     ui.set_page(6);
                     ui.set_page_title(detail.artist.name.clone().into());
@@ -1086,6 +1132,12 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                     show_albums(ui, session, models, &detail.albums);
                 }
                 Err(message) => ui.set_error(message.into()),
+            }
+        }
+        UiEvent::ArtistTracks { token, songs } => {
+            let mut session = session.borrow_mut();
+            if token == session.token_artist {
+                session.artist_tracks = songs;
             }
         }
         UiEvent::Playlist { token, result } => {
@@ -1146,6 +1198,13 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                         .set_vec(found.songs.iter().map(track_item).collect::<Vec<_>>());
                     for album in &found.albums {
                         request_cover(&mut session.borrow_mut(), album.cover_id());
+                    }
+                    for artist in &artists {
+                        request_artist_image(&mut session.borrow_mut(), artist);
+                    }
+                    for song in &found.songs {
+                        let cover = song.cover_id().to_string();
+                        request_cover(&mut session.borrow_mut(), &cover);
                     }
                     session.borrow_mut().search_tracks = found.songs;
                     ui.set_page(3);
@@ -1727,6 +1786,10 @@ fn apply_cover(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
     if session.detail_cover_id == ready.id {
         ui.set_detail_cover(image.clone());
         ui.set_detail_has_cover(true);
+        if ready.id.starts_with("artist-") {
+            ui.set_detail_backdrop(rgba_to_slint(&covers::soften(&ready.image)));
+            ui.set_detail_has_backdrop(true);
+        }
     }
     if session.now_cover_id == ready.id {
         ui.set_now_cover(image);
@@ -1770,12 +1833,14 @@ fn paint(models: &Models, id: &str, image: &slint::Image) {
             }
         }
     }
-    for row in 0..models.artists.row_count() {
-        if let Some(mut item) = models.artists.row_data(row) {
-            if item.image_id.as_str() == id {
-                item.cover = image.clone();
-                item.has_cover = true;
-                models.artists.set_row_data(row, item);
+    for model in [&models.artists, &models.search_artists] {
+        for row in 0..model.row_count() {
+            if let Some(mut item) = model.row_data(row) {
+                if item.image_id.as_str() == id {
+                    item.cover = image.clone();
+                    item.has_cover = true;
+                    model.set_row_data(row, item);
+                }
             }
         }
     }
@@ -1971,6 +2036,17 @@ fn artist_items(
                 cover: slint::Image::default(),
                 has_cover: false,
                 tint: slint::Color::from_rgb_u8(r, g, b),
+                albums: artist.album_count.to_string().into(),
+                tracks: artist
+                    .song_count
+                    .map(|count| count.to_string())
+                    .unwrap_or_default()
+                    .into(),
+                plays: artist
+                    .play_count
+                    .map(|count| count.to_string())
+                    .unwrap_or_default()
+                    .into(),
             };
             if let Some(image) = images.get(&image_id) {
                 item.cover = image.clone();
@@ -2019,6 +2095,8 @@ fn playlist_items(
                 cover: slint::Image::default(),
                 has_cover: false,
                 tint: slint::Color::from_rgb_u8(r, g, b),
+                duration: playback::format_duration(playlist.duration).into(),
+                tracks: playlist.song_count.to_string().into(),
             };
             if let Some(image) = images.get(&image_id) {
                 item.cover = image.clone();
@@ -2249,7 +2327,11 @@ fn show_artist_shot(ui: &AppWindow, albums: &[Album], artists: &[Artist]) {
         .filter(|album| album.artist == artist.name)
         .cloned()
         .collect();
-    let copy = playback::artist_header(artist.name.as_str(), own.len() as u32);
+    let copy = playback::artist_header(
+        artist.name.as_str(),
+        own.len() as u32,
+        own.iter().map(|album| album.song_count).sum(),
+    );
     publish_header(ui, &copy);
     ui.set_page(6);
     ui.set_page_title(artist.name.clone().into());
@@ -2261,8 +2343,11 @@ fn show_artist_shot(ui: &AppWindow, albums: &[Album], artists: &[Artist]) {
     };
     let (r, g, b) = covers::tint(seed);
     ui.set_detail_tint(slint::Color::from_rgb_u8(r, g, b));
-    ui.set_detail_cover(rgba_to_slint(&covers::artwork(seed)));
+    let portrait = covers::artwork(seed);
+    ui.set_detail_cover(rgba_to_slint(&portrait));
     ui.set_detail_has_cover(true);
+    ui.set_detail_backdrop(rgba_to_slint(&covers::soften(&portrait)));
+    ui.set_detail_has_backdrop(true);
     ui.set_albums(
         Rc::new(VecModel::from(
             own.iter().map(album_item_art).collect::<Vec<_>>(),
@@ -2361,6 +2446,8 @@ fn show_search_shot(ui: &AppWindow, albums: &[Album], tracks: &HashMap<String, V
         name: "Atlas Nord".into(),
         album_count: 2,
         cover_art: String::new(),
+        song_count: Some(8),
+        play_count: Some(0),
     }];
     ui.set_search_albums(
         Rc::new(VecModel::from(
@@ -2368,15 +2455,13 @@ fn show_search_shot(ui: &AppWindow, albums: &[Album], tracks: &HashMap<String, V
         ))
         .into(),
     );
-    ui.set_search_artists(
-        Rc::new(VecModel::from(artist_items(&artists, &HashMap::new()))).into(),
-    );
-    ui.set_search_tracks(
-        Rc::new(VecModel::from(
-            found_tracks.iter().map(track_item).collect::<Vec<_>>(),
-        ))
-        .into(),
-    );
+    ui.set_search_artists(Rc::new(VecModel::from(artist_items_art(&artists))).into());
+    let mut track_cards = found_tracks.iter().map(track_item).collect::<Vec<_>>();
+    for (item, track) in track_cards.iter_mut().zip(&found_tracks) {
+        item.cover = rgba_to_slint(&covers::artwork(track.cover_id()));
+        item.has_cover = true;
+    }
+    ui.set_search_tracks(Rc::new(VecModel::from(track_cards)).into());
 }
 
 fn show_queue_shot(

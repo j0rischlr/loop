@@ -30,6 +30,11 @@ pub fn artwork(seed: &str) -> RgbaImage {
     image
 }
 
+pub fn soften(image: &RgbaImage) -> RgbaImage {
+    let small = image::imageops::resize(image, 48, 48, image::imageops::FilterType::Triangle);
+    image::imageops::blur(&small, 3.5)
+}
+
 pub fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     image::codecs::png::PngEncoder::new(&mut bytes)

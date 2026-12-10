@@ -42,6 +42,11 @@ pub struct Artist {
     pub album_count: u32,
     #[serde(default)]
     pub cover_art: String,
+    /// Présent seulement si le serveur l'envoie (extension Navidrome).
+    #[serde(default)]
+    pub song_count: Option<u32>,
+    #[serde(default)]
+    pub play_count: Option<u64>,
 }
 
 /// Réponse de `getArtistInfo2`. Seules les URL d'image sont utilisées.

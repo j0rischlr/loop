@@ -633,11 +633,11 @@ fn demo_library() -> Library {
         album.record_labels = vec!["Brume".into()];
     }
     let artists = vec![
-        artist("ar-clara", "Clara Lune", 2),
-        artist("ar-rives", "Les Rives", 2),
-        artist("ar-atlas", "Atlas Nord", 2),
-        artist("ar-mina", "Mina Sol", 1),
-        artist("ar-oree", "Orée", 1),
+        artist("ar-clara", "Clara Lune", 2, 9),
+        artist("ar-rives", "Les Rives", 2, 9),
+        artist("ar-atlas", "Atlas Nord", 2, 8),
+        artist("ar-mina", "Mina Sol", 1, 5),
+        artist("ar-oree", "Orée", 1, 4),
     ];
     let mut calm = playlist_from(
         &tracks,
@@ -673,12 +673,14 @@ fn demo_library() -> Library {
     }
 }
 
-fn artist(id: &str, name: &str, albums: u32) -> Artist {
+fn artist(id: &str, name: &str, albums: u32, songs: u32) -> Artist {
     Artist {
         id: id.into(),
         name: name.into(),
         album_count: albums,
         cover_art: id.into(),
+        song_count: Some(songs),
+        play_count: Some(0),
     }
 }
 

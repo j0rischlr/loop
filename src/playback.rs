@@ -173,18 +173,26 @@ pub fn playlist_header(playlist: &crate::models::Playlist) -> DetailCopy {
     }
 }
 
-pub fn artist_header(name: &str, album_count: u32) -> DetailCopy {
+pub fn artist_header(name: &str, album_count: u32, song_count: u32) -> DetailCopy {
     DetailCopy {
         kind: "ARTISTE".into(),
         title: name.to_string(),
-        subtitle: if album_count == 1 {
-            "1 album".into()
-        } else {
-            format!("{album_count} albums")
-        },
+        subtitle: format!(
+            "{} · {}",
+            track_count_label_kind(album_count, "album", "albums"),
+            track_count_label_kind(song_count, "titre", "titres")
+        ),
         facts: String::new(),
         extra: String::new(),
         comment: String::new(),
+    }
+}
+
+fn track_count_label_kind(count: u32, one: &str, many: &str) -> String {
+    if count <= 1 {
+        format!("{count} {one}")
+    } else {
+        format!("{count} {many}")
     }
 }
 
