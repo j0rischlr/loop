@@ -1,10 +1,14 @@
 # Loop
 
+<img width="1180" height="842" alt="image" src="https://github.com/user-attachments/assets/0cb42950-f422-49a2-9c76-7fd4531e879f" />
+
+<img width="1212" height="842" alt="image" src="https://github.com/user-attachments/assets/2d9b1e8b-132b-44a3-a01a-8894fcd0dcbb" />
+
+
+
 Client musical natif pour un serveur [Navidrome](https://www.navidrome.org/) (API Subsonic 1.16.1). L'interface est en français, le thème est sombre, et la lecture ne bloque pas l'affichage.
 
 Loop parle au serveur avec un jeton : `t = md5(mot de passe + sel)` en hexadécimal, le sel part dans le paramètre `s`. Le mot de passe en clair n'est jamais envoyé.
-
-![Albums](docs/screenshots/02-albums.png)
 
 ## Fonctions
 
