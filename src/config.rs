@@ -23,6 +23,15 @@ pub struct Config {
     /// Même convention que `artist_view`, pour la page Playlists.
     #[serde(default = "default_view")]
     pub playlist_view: String,
+    /// `dark` ou `light`. Toute autre valeur revient au thème sombre.
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// Identifiant de couleur d'accentuation (`violet`, `blue`, `cyan`, `emerald`, `amber`, `coral`, `pink`, `indigo`).
+    #[serde(default = "default_accent")]
+    pub accent: String,
+    /// Si vrai, la couleur d'accentuation suit la pochette du morceau en cours.
+    #[serde(default)]
+    pub dynamic_accent: bool,
 }
 
 fn default_volume() -> f32 {
@@ -31,6 +40,96 @@ fn default_volume() -> f32 {
 
 fn default_view() -> String {
     "grid".into()
+}
+
+fn default_theme() -> String {
+    "dark".into()
+}
+
+fn default_accent() -> String {
+    "violet".into()
+}
+
+pub fn theme_is_light(value: &str) -> bool {
+    value.eq_ignore_ascii_case("light")
+}
+
+pub fn theme_label(light: bool) -> String {
+    if light {
+        "light".into()
+    } else {
+        "dark".into()
+    }
+}
+
+pub struct AccentPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub dark_rgb: (u8, u8, u8),
+    pub light_rgb: (u8, u8, u8),
+}
+
+pub const ACCENT_PRESETS: [AccentPreset; 8] = [
+    AccentPreset {
+        id: "violet",
+        label: "Violet",
+        dark_rgb: (139, 124, 255),
+        light_rgb: (108, 92, 231),
+    },
+    AccentPreset {
+        id: "blue",
+        label: "Bleu",
+        dark_rgb: (96, 165, 250),
+        light_rgb: (37, 99, 235),
+    },
+    AccentPreset {
+        id: "cyan",
+        label: "Cyan",
+        dark_rgb: (56, 189, 248),
+        light_rgb: (8, 145, 178),
+    },
+    AccentPreset {
+        id: "emerald",
+        label: "Émeraude",
+        dark_rgb: (52, 211, 153),
+        light_rgb: (5, 150, 105),
+    },
+    AccentPreset {
+        id: "amber",
+        label: "Ambre",
+        dark_rgb: (251, 191, 36),
+        light_rgb: (217, 119, 6),
+    },
+    AccentPreset {
+        id: "coral",
+        label: "Corail",
+        dark_rgb: (251, 113, 133),
+        light_rgb: (225, 29, 72),
+    },
+    AccentPreset {
+        id: "pink",
+        label: "Rose",
+        dark_rgb: (244, 114, 182),
+        light_rgb: (219, 39, 119),
+    },
+    AccentPreset {
+        id: "indigo",
+        label: "Indigo",
+        dark_rgb: (129, 140, 248),
+        light_rgb: (79, 70, 229),
+    },
+];
+
+pub fn accent_rgb(id: &str, light: bool) -> (u8, u8, u8) {
+    let preset = ACCENT_PRESETS
+        .iter()
+        .find(|p| p.id.eq_ignore_ascii_case(id))
+        .unwrap_or(&ACCENT_PRESETS[0]);
+    if light {
+        preset.light_rgb
+    } else {
+        preset.dark_rgb
+    }
 }
 
 pub fn view_is_grid(value: &str) -> bool {
@@ -54,6 +153,9 @@ impl Default for Config {
             insecure_tls: false,
             artist_view: default_view(),
             playlist_view: default_view(),
+            theme: default_theme(),
+            accent: default_accent(),
+            dynamic_accent: false,
         }
     }
 }
@@ -164,6 +266,9 @@ mod tests {
             insecure_tls: true,
             artist_view: "list".into(),
             playlist_view: "list".into(),
+            theme: "light".into(),
+            accent: "emerald".into(),
+            dynamic_accent: true,
         };
         save_config_file(&path, &config).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
@@ -190,6 +295,10 @@ mod tests {
         .unwrap();
         assert!(view_is_grid(&legacy.artist_view));
         assert!(view_is_grid(&legacy.playlist_view));
+        assert!(!theme_is_light(&legacy.theme));
+        assert_eq!(legacy.accent, "violet");
+        assert!(!legacy.dynamic_accent);
+        assert_eq!(accent_rgb("unknown", false), (139, 124, 255));
         let _ = fs::remove_dir_all(&dir);
     }
 }

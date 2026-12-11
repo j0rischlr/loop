@@ -82,6 +82,15 @@ impl SubsonicClient {
         parse::albums_from_value(&value)
     }
 
+    pub fn random_albums(&self, size: u32) -> Result<Vec<Album>, Error> {
+        let size = size.to_string();
+        let value = self.get_json(
+            "getAlbumList2",
+            &[("type", "random"), ("size", &size)],
+        )?;
+        parse::albums_from_value(&value)
+    }
+
     pub fn artists(&self) -> Result<Vec<Artist>, Error> {
         let value = self.get_json("getArtists", &[])?;
         parse::artists_from_value(&value)

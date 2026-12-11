@@ -131,6 +131,72 @@ pub fn tint(seed: &str) -> (u8, u8, u8) {
     hsl((hash % 360) as f32, 0.55, 0.62)
 }
 
+/// Extrait la couleur d'accentuation dominante d'une pochette, ajustée au thème.
+/// Retourne `None` pour une image trop monochrome/grise.
+pub fn dominant_accent(image: &RgbaImage, light_mode: bool) -> Option<(u8, u8, u8)> {
+    let sample = image::imageops::resize(image, 32, 32, image::imageops::FilterType::Triangle);
+    let mut bins = [0.0f32; 24];
+    let mut hue_sum = [0.0f32; 24];
+    let mut sat_sum = [0.0f32; 24];
+
+    for pixel in sample.pixels() {
+        let [r, g, b, a] = pixel.0;
+        if a < 128 {
+            continue;
+        }
+        let (h, s, l) = rgb_to_hsl(r, g, b);
+        if l < 0.14 || l > 0.88 || s < 0.15 {
+            continue;
+        }
+        let l_weight = 1.0 - ((l - 0.5).abs() * 1.4).min(0.8);
+        let weight = s * s * l_weight;
+        let idx = ((h / 15.0).floor() as usize) % 24;
+        bins[idx] += weight;
+        hue_sum[idx] += h * weight;
+        sat_sum[idx] += s * weight;
+    }
+
+    let (best_idx, &best_weight) = bins
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))?;
+    if best_weight <= 0.001 {
+        return None;
+    }
+
+    let hue = hue_sum[best_idx] / best_weight;
+    let avg_sat = sat_sum[best_idx] / best_weight;
+    let sat = avg_sat.clamp(if light_mode { 0.58 } else { 0.55 }, 0.82);
+    let lum = if light_mode { 0.46 } else { 0.66 };
+    Some(hsl(hue, sat, lum))
+}
+
+fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d < 1e-5 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let h = if (max - rf).abs() < 1e-5 {
+        ((gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }) * 60.0
+    } else if (max - gf).abs() < 1e-5 {
+        ((bf - rf) / d + 2.0) * 60.0
+    } else {
+        ((rf - gf) / d + 4.0) * 60.0
+    };
+    (h.rem_euclid(360.0), s, l)
+}
+
 pub fn load_cached_or_fetch(
     id: &str,
     fetch: impl FnOnce() -> Result<Vec<u8>, Error>,
@@ -288,5 +354,21 @@ mod tests {
     fn fit_within_shrinks_the_long_edge() {
         let image = RgbaImage::from_pixel(8, 4, Rgba([1, 2, 3, 255]));
         assert_eq!(fit_within(image, 4).dimensions(), (4, 2));
+    }
+
+    #[test]
+    fn dominant_accent_extracts_hue_and_skips_gray() {
+        let gray = RgbaImage::from_pixel(16, 16, Rgba([128, 128, 128, 255]));
+        assert_eq!(dominant_accent(&gray, false), None);
+
+        let blue = RgbaImage::from_pixel(16, 16, Rgba([30, 90, 220, 255]));
+        let dark_rgb = dominant_accent(&blue, false).unwrap();
+        let light_rgb = dominant_accent(&blue, true).unwrap();
+        assert!(dark_rgb.2 > dark_rgb.0);
+        assert!(light_rgb.2 > light_rgb.0);
+        assert!(
+            rgb_to_hsl(light_rgb.0, light_rgb.1, light_rgb.2).2
+                < rgb_to_hsl(dark_rgb.0, dark_rgb.1, dark_rgb.2).2
+        );
     }
 }

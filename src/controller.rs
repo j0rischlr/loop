@@ -24,7 +24,7 @@ use loop_core::SubsonicClient;
 use slint::{ComponentHandle, Model, VecModel};
 use souvlaki::{MediaControlEvent, SeekDirection};
 
-use crate::{AlbumItem, AppWindow, ArtistItem, PlaylistItem, TrackItem};
+use crate::{AlbumItem, AppWindow, ArtistItem, HomeSpot, PlaylistItem, Theme, TrackItem};
 
 const PAGE_SIZE: u32 = 60;
 
@@ -73,6 +73,14 @@ enum UiEvent {
     Search {
         token: u64,
         result: Result<loop_core::models::SearchResult, String>,
+    },
+    Home {
+        token: u64,
+        artist: Option<Artist>,
+        album: Option<Album>,
+        playlist: Option<Playlist>,
+        artists_cache: Option<Vec<Artist>>,
+        playlists_cache: Option<Vec<Playlist>>,
     },
 }
 
@@ -136,9 +144,19 @@ struct Session {
     token_artist: u64,
     token_playlist: u64,
     token_search: u64,
+    token_home: u64,
+    home_loaded: bool,
+    home_artist_key: String,
+    home_album_key: String,
+    home_playlist_key: String,
     cover_gen: u64,
     asked: HashSet<String>,
     images: HashMap<String, slint::Image>,
+    backdrops: HashMap<String, slint::Image>,
+    cover_accents: HashMap<String, ((u8, u8, u8), (u8, u8, u8))>,
+    light_mode: bool,
+    accent_id: String,
+    dynamic_accent: bool,
     cover_queue: Arc<Mutex<VecDeque<CoverJob>>>,
     cover_cv: Arc<Condvar>,
     now_cover_id: String,
@@ -202,6 +220,12 @@ fn launch() -> Result<(), String> {
     ui.set_insecure_tls(config.insecure_tls);
     ui.set_artist_grid(config::view_is_grid(&config.artist_view));
     ui.set_playlist_grid(config::view_is_grid(&config.playlist_view));
+    let light_mode = config::theme_is_light(&config.theme);
+    let accent_id = config.accent.clone();
+    let dynamic_accent = config.dynamic_accent;
+    ui.set_light_mode(light_mode);
+    ui.set_accent_id(accent_id.clone().into());
+    ui.set_dynamic_accent(dynamic_accent);
     ui.set_repeat_mode(0);
 
     let (tx, events) = std::sync::mpsc::channel();
@@ -255,9 +279,19 @@ fn launch() -> Result<(), String> {
         token_artist: 0,
         token_playlist: 0,
         token_search: 0,
+        token_home: 0,
+        home_loaded: false,
+        home_artist_key: String::new(),
+        home_album_key: String::new(),
+        home_playlist_key: String::new(),
         cover_gen: 1,
         asked: HashSet::new(),
         images: HashMap::new(),
+        backdrops: HashMap::new(),
+        cover_accents: HashMap::new(),
+        light_mode,
+        accent_id,
+        dynamic_accent,
         cover_queue,
         cover_cv,
         now_cover_id: String::new(),
@@ -295,7 +329,9 @@ fn launch() -> Result<(), String> {
     ui.set_queue(models.queue.clone().into());
 
     wire(&ui, &session, &models);
+    apply_theme(&ui, &session.borrow());
     if !config.username.is_empty() && !config.server_url.is_empty() {
+        ui.set_checking_auth(true);
         let tx = session.borrow().tx.clone();
         let user = config.username.clone();
         thread::spawn(move || {
@@ -416,6 +452,41 @@ fn wire(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Rc<Models>) {
     let session_nav = session.clone();
     let models_nav = models.clone();
     ui.on_navigate(move |page| navigate(&ui_nav, &session_nav, &models_nav, page));
+
+    let ui_home = ui.clone_strong();
+    let session_home = session.clone();
+    ui.on_refresh_home(move || request_home(&ui_home, &session_home));
+
+    let ui_theme = ui.clone_strong();
+    let session_theme = session.clone();
+    ui.on_theme_changed(move |light| {
+        let mut session = session_theme.borrow_mut();
+        session.light_mode = light;
+        apply_theme(&ui_theme, &session);
+        flush_config(&mut session);
+    });
+
+    let ui_accent = ui.clone_strong();
+    let session_accent = session.clone();
+    ui.on_accent_changed(move |id| {
+        let mut session = session_accent.borrow_mut();
+        session.accent_id = id.to_string();
+        apply_theme(&ui_accent, &session);
+        flush_config(&mut session);
+    });
+
+    let ui_dyn = ui.clone_strong();
+    let session_dyn = session.clone();
+    ui.on_dynamic_accent_changed(move |enabled| {
+        let mut session = session_dyn.borrow_mut();
+        session.dynamic_accent = enabled;
+        if enabled && !session.now_cover_id.is_empty() {
+            let id = session.now_cover_id.clone();
+            ensure_cover_accent(&mut session, &id);
+        }
+        apply_theme(&ui_dyn, &session);
+        flush_config(&mut session);
+    });
 
     let session_view = session.clone();
     ui.on_artist_view_changed(move |grid| {
@@ -668,6 +739,9 @@ fn begin_login(
     let volume = session.borrow().volume;
     let artist_grid = session.borrow().artist_grid;
     let playlist_grid = session.borrow().playlist_grid;
+    let theme = config::theme_label(session.borrow().light_mode);
+    let accent = session.borrow().accent_id.clone();
+    let dynamic_accent = session.borrow().dynamic_accent;
     thread::spawn(
         move || match SubsonicClient::connect(&url, &user, &password, insecure) {
             Ok(client) => {
@@ -681,6 +755,9 @@ fn begin_login(
                     insecure_tls: insecure,
                     artist_view: config::view_label(artist_grid),
                     playlist_view: config::view_label(playlist_grid),
+                    theme,
+                    accent,
+                    dynamic_accent,
                 };
                 let _ = config::save_config(&saved);
                 let _ = tx.send(UiEvent::LoginOk { client, note });
@@ -702,6 +779,11 @@ fn logout(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models) {
         session.queue.clear();
         session.queue_origin.clear();
         session.library.clear();
+        session.home_loaded = false;
+        session.home_artist_key.clear();
+        session.home_album_key.clear();
+        session.home_playlist_key.clear();
+        session.backdrops.clear();
         session.asked.clear();
         session.cover_gen += 1;
         session.finish_armed = false;
@@ -714,6 +796,7 @@ fn logout(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models) {
             let _ = keystore::delete_password(&user);
         });
     }
+    ui.set_checking_auth(false);
     ui.set_logged_in(false);
     ui.set_password("".into());
     ui.set_playing(false);
@@ -721,6 +804,7 @@ fn logout(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models) {
     ui.set_now_title("Aucune lecture".into());
     ui.set_now_artist("".into());
     ui.set_now_has_cover(false);
+    apply_theme(ui, &session.borrow());
     ui.set_progress(0.0);
     ui.set_current_id("".into());
     ui.set_queue_index(-1);
@@ -754,16 +838,26 @@ fn navigate(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, pag
         }
         1 => {
             ui.set_page_title("Artistes".into());
-            let empty = session.borrow().artists.is_empty();
-            if empty {
+            let artists = session.borrow().artists.clone();
+            if artists.is_empty() {
                 request_artists(ui, session);
+            } else {
+                let mut session = session.borrow_mut();
+                for artist in &artists {
+                    request_artist_image(&mut session, artist);
+                }
             }
         }
         2 => {
             ui.set_page_title("Playlists".into());
-            let empty = session.borrow().playlists.is_empty();
-            if empty {
+            let playlists = session.borrow().playlists.clone();
+            if playlists.is_empty() {
                 request_playlists(ui, session);
+            } else {
+                let mut session = session.borrow_mut();
+                for playlist in &playlists {
+                    request_playlist_cover(&mut session, playlist);
+                }
             }
         }
         3 => ui.set_page_title("Recherche".into()),
@@ -776,6 +870,15 @@ fn navigate(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, pag
             ui.set_page_title(name.into());
             ui.set_has_more(false);
             show_albums(ui, session, models, &albums);
+        }
+        7 => {
+            ui.set_page_title("Accueil".into());
+            if !session.borrow().home_loaded {
+                request_home(ui, session);
+            }
+        }
+        8 => {
+            ui.set_page_title("Paramètres".into());
         }
         _ => {}
     }
@@ -874,6 +977,9 @@ fn open_artist(ui: &AppWindow, session: &Rc<RefCell<Session>>, id: String) {
         let Some(client) = session.client.clone() else {
             return;
         };
+        if session.page != 6 {
+            session.back_page = session.page;
+        }
         session.token_artist += 1;
         session.pending += 1;
         (client, session.tx.clone(), session.token_artist)
@@ -946,10 +1052,13 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
             }
             if let Some(password) = password {
                 begin_login(ui, session, url, user, password, insecure);
+            } else {
+                ui.set_checking_auth(false);
             }
         }
         UiEvent::LoginOk { client, note } => {
             finish_pending(ui, session);
+            ui.set_checking_auth(false);
             {
                 let mut session = session.borrow_mut();
                 session.server_url = client.base_url().to_string();
@@ -963,10 +1072,11 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
             if let Some(note) = note {
                 ui.set_hint(note.into());
             }
-            navigate(ui, session, models, 0);
+            navigate(ui, session, models, 7);
         }
         UiEvent::LoginErr(message) => {
             finish_pending(ui, session);
+            ui.set_checking_auth(false);
             ui.set_error(message.into());
         }
         UiEvent::Albums {
@@ -1107,7 +1217,6 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                         session.artist_albums = detail.albums.clone();
                         session.artist_tracks.clear();
                         session.page = 6;
-                        session.back_page = 1;
                         session.detail_cover_id = key.clone();
                         request_artist_image(&mut session, &detail.artist);
                         let ids: Vec<String> = detail.albums.iter().map(|album| album.id.clone()).collect();
@@ -1213,6 +1322,154 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                 }
                 Err(message) => ui.set_error(message.into()),
             }
+        }
+        UiEvent::Home {
+            token,
+            artist,
+            album,
+            playlist,
+            artists_cache,
+            playlists_cache,
+        } => {
+            finish_pending(ui, session);
+            if token != session.borrow().token_home {
+                return;
+            }
+            let (artist_spot, album_spot, playlist_spot) = {
+                let mut session = session.borrow_mut();
+                session.home_loaded = true;
+                if let Some(mut artists) = artists_cache {
+                    artists.sort_by(|left, right| {
+                        left.name.to_lowercase().cmp(&right.name.to_lowercase())
+                    });
+                    models
+                        .artists
+                        .set_vec(artist_items(&artists, &session.images));
+                    session.artists = artists;
+                }
+                if let Some(playlists) = playlists_cache {
+                    models
+                        .playlists
+                        .set_vec(playlist_items(&playlists, &session.images));
+                    session.playlists = playlists;
+                }
+
+                let artist_key = artist.as_ref().map(Artist::portrait_key).unwrap_or_default();
+                let album_key = album
+                    .as_ref()
+                    .map(|a| a.cover_id().to_string())
+                    .unwrap_or_default();
+                let playlist_key = playlist.as_ref().map(Playlist::image_key).unwrap_or_default();
+
+                session.home_artist_key = artist_key.clone();
+                session.home_album_key = album_key.clone();
+                session.home_playlist_key = playlist_key.clone();
+
+                let artist_spot = match &artist {
+                    Some(a) => {
+                        let cover = session.images.get(&artist_key).cloned();
+                        let backdrop = if cover.is_some() {
+                            cached_backdrop(&mut session, &artist_key)
+                        } else {
+                            None
+                        };
+                        if cover.is_none() {
+                            request_artist_image(&mut session, a);
+                        }
+                        let (r, g, b) = covers::tint(&a.id);
+                        HomeSpot {
+                            id: a.id.clone().into(),
+                            kind: "ARTISTE".into(),
+                            title: a.name.clone().into(),
+                            subtitle: if a.album_count <= 1 {
+                                format!("{} album", a.album_count)
+                            } else {
+                                format!("{} albums", a.album_count)
+                            }
+                            .into(),
+                            meta: "".into(),
+                            mark: loop_core::models::artist_initials(&a.name).into(),
+                            has_cover: cover.is_some(),
+                            cover: cover.unwrap_or_default(),
+                            has_backdrop: backdrop.is_some(),
+                            backdrop: backdrop.unwrap_or_default(),
+                            tint: slint::Color::from_rgb_u8(r, g, b),
+                            available: true,
+                        }
+                    }
+                    None => empty_home_spot("ARTISTE", "Aucun artiste disponible"),
+                };
+
+                let album_spot = match &album {
+                    Some(a) => {
+                        let cover = session.images.get(&album_key).cloned();
+                        let backdrop = if cover.is_some() {
+                            cached_backdrop(&mut session, &album_key)
+                        } else {
+                            None
+                        };
+                        if cover.is_none() {
+                            request_cover(&mut session, &album_key);
+                        }
+                        let (r, g, b) = covers::tint(&album_key);
+                        HomeSpot {
+                            id: a.id.clone().into(),
+                            kind: "ALBUM".into(),
+                            title: a.name.clone().into(),
+                            subtitle: a.artist.clone().into(),
+                            meta: card_meta(a).into(),
+                            mark: "".into(),
+                            has_cover: cover.is_some(),
+                            cover: cover.unwrap_or_default(),
+                            has_backdrop: backdrop.is_some(),
+                            backdrop: backdrop.unwrap_or_default(),
+                            tint: slint::Color::from_rgb_u8(r, g, b),
+                            available: true,
+                        }
+                    }
+                    None => empty_home_spot("ALBUM", "Aucun album disponible"),
+                };
+
+                let playlist_spot = match &playlist {
+                    Some(p) => {
+                        let cover = session.images.get(&playlist_key).cloned();
+                        let backdrop = if cover.is_some() {
+                            cached_backdrop(&mut session, &playlist_key)
+                        } else {
+                            None
+                        };
+                        if cover.is_none() {
+                            request_playlist_cover(&mut session, p);
+                        }
+                        let (r, g, b) = covers::tint(&p.id);
+                        HomeSpot {
+                            id: p.id.clone().into(),
+                            kind: "PLAYLIST".into(),
+                            title: p.name.clone().into(),
+                            subtitle: if p.owner.is_empty() {
+                                "Playlist".into()
+                            } else {
+                                p.owner.clone()
+                            }
+                            .into(),
+                            meta: playback::track_count_label(p.song_count).into(),
+                            mark: loop_core::models::artist_initials(&p.name).into(),
+                            has_cover: cover.is_some(),
+                            cover: cover.unwrap_or_default(),
+                            has_backdrop: backdrop.is_some(),
+                            backdrop: backdrop.unwrap_or_default(),
+                            tint: slint::Color::from_rgb_u8(r, g, b),
+                            available: true,
+                        }
+                    }
+                    None => empty_home_spot("PLAYLIST", "Aucune playlist disponible"),
+                };
+
+                (artist_spot, album_spot, playlist_spot)
+            };
+            ui.set_home_artist(artist_spot);
+            ui.set_home_album(album_spot);
+            ui.set_home_playlist(playlist_spot);
         }
     }
 }
@@ -1439,11 +1696,15 @@ fn play_index(ui: &AppWindow, session: &mut Session, index: usize) {
         ui.set_now_cover(image);
         ui.set_now_has_cover(true);
         session.now_cover_url = mpris_cover_url(&cover_id).unwrap_or_default();
+        if session.dynamic_accent {
+            ensure_cover_accent(session, &cover_id);
+        }
     } else {
         ui.set_now_has_cover(false);
         session.now_cover_url.clear();
         request_cover(session, &cover_id);
     }
+    apply_theme(ui, session);
     let suffix = track.suffix.clone();
     session.player.play_stream(
         client.stream_url(&track.id),
@@ -1792,10 +2053,53 @@ fn apply_cover(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
         }
     }
     if session.now_cover_id == ready.id {
-        ui.set_now_cover(image);
+        ui.set_now_cover(image.clone());
         ui.set_now_has_cover(true);
         session.now_cover_url = mpris_cover_url(&ready.id).unwrap_or_default();
         session.mpris_dirty = true;
+        if let (Some(dark), Some(light)) = (
+            covers::dominant_accent(&ready.image, false),
+            covers::dominant_accent(&ready.image, true),
+        ) {
+            session.cover_accents.insert(ready.id.clone(), (dark, light));
+        }
+        if session.dynamic_accent {
+            apply_theme(ui, &session);
+        }
+    }
+    if session.home_artist_key == ready.id
+        || session.home_album_key == ready.id
+        || session.home_playlist_key == ready.id
+    {
+        let backdrop = session
+            .backdrops
+            .entry(ready.id.clone())
+            .or_insert_with(|| rgba_to_slint(&covers::soften(&ready.image)))
+            .clone();
+        if session.home_artist_key == ready.id {
+            let mut spot = ui.get_home_artist();
+            spot.cover = image.clone();
+            spot.has_cover = true;
+            spot.backdrop = backdrop.clone();
+            spot.has_backdrop = true;
+            ui.set_home_artist(spot);
+        }
+        if session.home_album_key == ready.id {
+            let mut spot = ui.get_home_album();
+            spot.cover = image.clone();
+            spot.has_cover = true;
+            spot.backdrop = backdrop.clone();
+            spot.has_backdrop = true;
+            ui.set_home_album(spot);
+        }
+        if session.home_playlist_key == ready.id {
+            let mut spot = ui.get_home_playlist();
+            spot.cover = image;
+            spot.has_cover = true;
+            spot.backdrop = backdrop;
+            spot.has_backdrop = true;
+            ui.set_home_playlist(spot);
+        }
     }
 }
 
@@ -1825,7 +2129,7 @@ fn paint(models: &Models, id: &str, image: &slint::Image) {
     for model in [&models.albums, &models.search_albums] {
         for row in 0..model.row_count() {
             if let Some(mut item) = model.row_data(row) {
-                if item.id.as_str() == id {
+                if item.image_id.as_str() == id {
                     item.cover = image.clone();
                     item.has_cover = true;
                     model.set_row_data(row, item);
@@ -1901,10 +2205,46 @@ fn flush_config(session: &mut Session) {
         insecure_tls: session.insecure,
         artist_view: config::view_label(session.artist_grid),
         playlist_view: config::view_label(session.playlist_grid),
+        theme: config::theme_label(session.light_mode),
+        accent: session.accent_id.clone(),
+        dynamic_accent: session.dynamic_accent,
     };
     let _ = config::save_config(&config);
     session.volume_dirty = false;
     session.last_save = Instant::now();
+}
+
+fn ensure_cover_accent(session: &mut Session, id: &str) {
+    if id.is_empty() || session.cover_accents.contains_key(id) {
+        return;
+    }
+    if let Some(path) = covers::cached_cover_path(id) {
+        if let Ok(bytes) = std::fs::read(path) {
+            if let Ok(raw) = covers::decode_image(&bytes) {
+                if let (Some(dark), Some(light)) = (
+                    covers::dominant_accent(&raw, false),
+                    covers::dominant_accent(&raw, true),
+                ) {
+                    session.cover_accents.insert(id.to_string(), (dark, light));
+                }
+            }
+        }
+    }
+}
+
+fn apply_theme(ui: &AppWindow, session: &Session) {
+    let (r, g, b) = if session.dynamic_accent && !session.now_cover_id.is_empty() {
+        if let Some((dark, light)) = session.cover_accents.get(&session.now_cover_id) {
+            if session.light_mode { *light } else { *dark }
+        } else {
+            config::accent_rgb(&session.accent_id, session.light_mode)
+        }
+    } else {
+        config::accent_rgb(&session.accent_id, session.light_mode)
+    };
+    let theme = ui.global::<Theme>();
+    theme.set_light(session.light_mode);
+    theme.set_accent(slint::Color::from_rgb_u8(r, g, b));
 }
 
 fn mpris_cover_url(id: &str) -> Option<String> {
@@ -1950,6 +2290,7 @@ fn album_item(album: &Album, images: &HashMap<String, slint::Image>) -> AlbumIte
         title: album.name.clone().into(),
         artist: album.artist.clone().into(),
         meta: card_meta(album).into(),
+        image_id: album.cover_id().into(),
         cover: slint::Image::default(),
         has_cover: false,
         tint: slint::Color::from_rgb_u8(r, g, b),
@@ -2528,4 +2869,172 @@ fn save_view(ui: &AppWindow, dir: &Path, name: &str) -> Result<(), String> {
     )
     .map_err(|err| err.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_models() -> Models {
+        Models {
+            albums: Rc::new(VecModel::default()),
+            artists: Rc::new(VecModel::default()),
+            tracks: Rc::new(VecModel::default()),
+            playlists: Rc::new(VecModel::default()),
+            search_albums: Rc::new(VecModel::default()),
+            search_artists: Rc::new(VecModel::default()),
+            search_tracks: Rc::new(VecModel::default()),
+            queue: Rc::new(VecModel::default()),
+        }
+    }
+
+    #[test]
+    fn paint_matches_album_by_cover_id_when_different_from_album_id() {
+        let models = test_models();
+        let album = Album {
+            id: "123".into(),
+            name: "Discovery".into(),
+            artist: "Daft Punk".into(),
+            artist_id: "ar-1".into(),
+            cover_art: "al-123".into(),
+            song_count: 14,
+            duration: 3600,
+            year: 2001,
+            genre: "Electronic".into(),
+            play_count: 0,
+            created: String::new(),
+            comment: String::new(),
+            starred: String::new(),
+            record_labels: Vec::new(),
+        };
+        models.albums.set_vec(vec![album_item(&album, &HashMap::new())]);
+        assert!(!models.albums.row_data(0).unwrap().has_cover);
+
+        let image = rgba_to_slint(&covers::artwork("al-123"));
+        paint(&models, "al-123", &image);
+
+        assert!(models.albums.row_data(0).unwrap().has_cover);
+    }
+
+    #[test]
+    fn pick_random_index_respects_bounds() {
+        assert_eq!(pick_random_index(0), None);
+        for _ in 0..20 {
+            let idx = pick_random_index(5).unwrap();
+            assert!(idx < 5);
+        }
+    }
+}
+
+fn empty_home_spot(kind: &str, title: &str) -> HomeSpot {
+    HomeSpot {
+        id: "".into(),
+        kind: kind.into(),
+        title: title.into(),
+        subtitle: "".into(),
+        meta: "".into(),
+        mark: "".into(),
+        cover: slint::Image::default(),
+        has_cover: false,
+        backdrop: slint::Image::default(),
+        has_backdrop: false,
+        tint: slint::Color::from_rgb_u8(35, 40, 58),
+        available: false,
+    }
+}
+
+fn cached_backdrop(session: &mut Session, key: &str) -> Option<slint::Image> {
+    if let Some(image) = session.backdrops.get(key) {
+        return Some(image.clone());
+    }
+    let path = covers::cached_cover_path(key)?;
+    let bytes = std::fs::read(path).ok()?;
+    let raw = covers::decode_image(&bytes).ok()?;
+    let backdrop = rgba_to_slint(&covers::soften(&raw));
+    session.backdrops.insert(key.to_string(), backdrop.clone());
+    Some(backdrop)
+}
+
+fn pick_random_index(len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let mut buf = [0u8; 8];
+    if getrandom::getrandom(&mut buf).is_err() {
+        return Some(0);
+    }
+    Some((u64::from_le_bytes(buf) as usize) % len)
+}
+
+fn request_home(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
+    let (client, tx, token, cached_artists, cached_playlists) = {
+        let mut session = session.borrow_mut();
+        let Some(client) = session.client.clone() else {
+            return;
+        };
+        session.token_home += 1;
+        session.pending += 1;
+        (
+            client,
+            session.tx.clone(),
+            session.token_home,
+            if session.artists.is_empty() {
+                None
+            } else {
+                Some(session.artists.clone())
+            },
+            if session.playlists.is_empty() {
+                None
+            } else {
+                Some(session.playlists.clone())
+            },
+        )
+    };
+    ui.set_busy(true);
+    thread::spawn(move || {
+        let (artist, artists_cache) = match cached_artists {
+            Some(list) => {
+                let picked = pick_random_index(list.len()).map(|i| list[i].clone());
+                (picked, None)
+            }
+            None => match client.artists() {
+                Ok(list) => {
+                    let picked = pick_random_index(list.len()).map(|i| list[i].clone());
+                    (picked, Some(list))
+                }
+                Err(_) => (None, None),
+            },
+        };
+
+        let album = match client.random_albums(1) {
+            Ok(mut list) if !list.is_empty() => Some(list.remove(0)),
+            _ => match client.album_list(0, 50) {
+                Ok(list) => pick_random_index(list.len()).map(|i| list[i].clone()),
+                Err(_) => None,
+            },
+        };
+
+        let (playlist, playlists_cache) = match cached_playlists {
+            Some(list) => {
+                let picked = pick_random_index(list.len()).map(|i| list[i].clone());
+                (picked, None)
+            }
+            None => match client.playlists() {
+                Ok(list) => {
+                    let picked = pick_random_index(list.len()).map(|i| list[i].clone());
+                    (picked, Some(list))
+                }
+                Err(_) => (None, None),
+            },
+        };
+
+        let _ = tx.send(UiEvent::Home {
+            token,
+            artist,
+            album,
+            playlist,
+            artists_cache,
+            playlists_cache,
+        });
+    });
 }

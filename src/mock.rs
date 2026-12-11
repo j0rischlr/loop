@@ -209,7 +209,9 @@ fn route(
                 .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(50);
             let mut albums = library.albums.clone();
-            albums.sort_by_key(|album| album.name.to_lowercase());
+            if query.get("type").map(String::as_str) != Some("random") {
+                albums.sort_by_key(|album| album.name.to_lowercase());
+            }
             let slice = albums
                 .into_iter()
                 .skip(offset)
@@ -788,6 +790,8 @@ mod tests {
         assert_ne!(mosaic, calm_cover);
         let cover = client.cover(&albums[0].id, 120).unwrap();
         assert!(cover.starts_with(b"\x89PNG"));
+        let random = client.random_albums(1).unwrap();
+        assert_eq!(random.len(), 1);
         let clara = artists
             .iter()
             .find(|artist| artist.name == "Clara Lune")
