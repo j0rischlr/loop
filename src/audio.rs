@@ -397,6 +397,8 @@ pub struct Shared {
     finished_gen: Arc<AtomicU64>,
     seek_ms: Arc<AtomicU64>,
     seek_nonce: Arc<AtomicU64>,
+    energy_bits: Arc<AtomicU32>,
+    pulse_bits: Arc<AtomicU32>,
     error: Arc<Mutex<Option<String>>>,
 }
 
@@ -413,6 +415,8 @@ impl Shared {
             finished_gen: Arc::new(AtomicU64::new(0)),
             seek_ms: Arc::new(AtomicU64::new(NONE_MS)),
             seek_nonce: Arc::new(AtomicU64::new(0)),
+            energy_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            pulse_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             error: Arc::new(Mutex::new(None)),
         }
     }
@@ -420,13 +424,24 @@ impl Shared {
     pub fn snapshot(&self) -> Snapshot {
         let generation = self.generation.load(Ordering::Relaxed);
         let finished_gen = self.finished_gen.load(Ordering::Relaxed);
+        let playing = self.playing.load(Ordering::Relaxed);
+        let (energy, beat_pulse) = if playing {
+            (
+                f32::from_bits(self.energy_bits.load(Ordering::Relaxed)),
+                f32::from_bits(self.pulse_bits.load(Ordering::Relaxed)),
+            )
+        } else {
+            (0.0, 0.0)
+        };
         Snapshot {
             position_secs: self.display_ms.load(Ordering::Relaxed) as f64 / 1000.0,
             duration_secs: self.duration_ms.load(Ordering::Relaxed) as f64 / 1000.0,
-            playing: self.playing.load(Ordering::Relaxed),
+            playing,
             buffering: self.buffering.load(Ordering::Relaxed),
             finished: generation != 0 && finished_gen == generation,
             generation,
+            energy,
+            beat_pulse,
         }
     }
 
@@ -449,6 +464,8 @@ pub struct Snapshot {
     pub buffering: bool,
     pub finished: bool,
     pub generation: u64,
+    pub energy: f32,
+    pub beat_pulse: f32,
 }
 
 enum Command {
@@ -715,6 +732,13 @@ fn audio_thread(rx: std::sync::mpsc::Receiver<Command>, state: Shared) {
                 generation: prepared.generation,
                 cursor: 0,
                 applied_seek: 0,
+                lp_state: 0.0,
+                bass_sq_sum: 0.0,
+                rms_sq_sum: 0.0,
+                block_count: 0,
+                avg_bass: 0.02,
+                smooth_energy: 0.0,
+                smooth_pulse: 0.0,
             };
             player.append(source);
             player.set_volume(volume);
@@ -779,6 +803,13 @@ struct PcmSource {
     generation: u64,
     cursor: u64,
     applied_seek: u64,
+    lp_state: f32,
+    bass_sq_sum: f32,
+    rms_sq_sum: f32,
+    block_count: u32,
+    avg_bass: f32,
+    smooth_energy: f32,
+    smooth_pulse: f32,
 }
 
 impl PcmSource {
@@ -805,6 +836,40 @@ impl PcmSource {
         let ms = (self.cursor as f64 / channels as f64 / f64::from(self.rate) * 1000.0) as u64;
         self.state.display_ms.store(ms, Ordering::Relaxed);
     }
+
+    fn analyze_sample(&mut self, sample: f32) {
+        self.lp_state += 0.025 * (sample - self.lp_state);
+        self.bass_sq_sum += self.lp_state * self.lp_state;
+        self.rms_sq_sum += sample * sample;
+        self.block_count += 1;
+
+        let block_size = u32::from(self.channels.max(1)) * 512;
+        if self.block_count < block_size {
+            return;
+        }
+        let n = self.block_count as f32;
+        let rms = (self.rms_sq_sum / n).sqrt();
+        let bass_rms = (self.bass_sq_sum / n).sqrt();
+        self.bass_sq_sum = 0.0;
+        self.rms_sq_sum = 0.0;
+        self.block_count = 0;
+
+        self.avg_bass = self.avg_bass * 0.96 + bass_rms * 0.04;
+        let raw_energy = (rms * 4.0).clamp(0.0, 1.0);
+        let raw_pulse = ((bass_rms / self.avg_bass.max(0.012)) - 0.72).clamp(0.0, 1.2) / 1.2;
+
+        let e_alpha = if raw_energy > self.smooth_energy { 0.55 } else { 0.14 };
+        let p_alpha = if raw_pulse > self.smooth_pulse { 0.68 } else { 0.16 };
+        self.smooth_energy += e_alpha * (raw_energy - self.smooth_energy);
+        self.smooth_pulse += p_alpha * (raw_pulse - self.smooth_pulse);
+
+        self.state
+            .energy_bits
+            .store(self.smooth_energy.to_bits(), Ordering::Relaxed);
+        self.state
+            .pulse_bits
+            .store(self.smooth_pulse.to_bits(), Ordering::Relaxed);
+    }
 }
 
 impl Iterator for PcmSource {
@@ -826,6 +891,7 @@ impl Iterator for PcmSource {
                 let sample = guard.samples[self.cursor as usize];
                 drop(guard);
                 self.cursor += 1;
+                self.analyze_sample(sample);
                 if self.cursor.is_multiple_of(channels * 256) {
                     self.note_position();
                 }

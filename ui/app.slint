@@ -1511,11 +1511,17 @@ export component AppWindow inherits Window {
 
     in-out property <bool> playing: false;
     in-out property <bool> buffering: false;
+    in-out property <bool> player-expanded: false;
     in-out property <string> now-title: "Aucune lecture";
     in-out property <string> now-artist: "";
+    in-out property <string> now-album: "";
     in-out property <image> now-cover;
     in-out property <bool> now-has-cover: false;
+    in-out property <image> now-backdrop;
+    in-out property <bool> now-has-backdrop: false;
     in-out property <color> now-tint: Theme.accent;
+    in-out property <float> audio-energy: 0;
+    in-out property <float> audio-pulse: 0;
     in-out property <float> progress: 0;
     in-out property <string> time-current: "0:00";
     in-out property <string> time-total: "0:00";
@@ -1568,6 +1574,10 @@ export component AppWindow inherits Window {
     keys := FocusScope {
         key-pressed(event) => {
             if (!root.logged-in) { return reject; }
+            if (root.player-expanded && event.text == Key.Escape) {
+                root.player-expanded = false;
+                return accept;
+            }
             if (event.modifiers.control && (event.text == "f" || event.text == "F")) {
                 root.focus-tick += 1;
                 return accept;
@@ -1755,7 +1765,10 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.logged-in: VerticalLayout {
+        if root.logged-in: Rectangle {
+            width: 100%;
+            height: 100%;
+            VerticalLayout {
             HorizontalLayout {
                 vertical-stretch: 1;
                 Rectangle {
@@ -3157,6 +3170,11 @@ export component AppWindow inherits Window {
                             drop-shadow-blur: 14px;
                             drop-shadow-offset-y: 4px;
                             drop-shadow-color: #00000066;
+
+                            if root.current-id != "": TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.player-expanded = true; }
+                            }
                         }
                         VerticalLayout {
                             alignment: center;
@@ -3298,6 +3316,305 @@ export component AppWindow inherits Window {
                             }
                         }
                         Rectangle { height: 32px; }
+                    }
+                }
+            }
+            }
+
+            fullscreen-player := Rectangle {
+                x: 0px;
+                y: root.player-expanded ? 0px : parent.height;
+                width: parent.width;
+                height: parent.height;
+                opacity: root.player-expanded ? 1 : 0;
+                visible: self.y < parent.height - 1px;
+                clip: true;
+                background: Theme.bg-window;
+                animate y { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                animate opacity { duration: 240ms; easing: ease-out; }
+
+                property <float> energy: root.audio-energy;
+                property <float> pulse: root.audio-pulse;
+                animate energy { duration: 140ms; easing: ease-out; }
+                animate pulse { duration: 140ms; easing: ease-out; }
+
+                property <angle> t1: mod(animation-tick() / 14s, 1) * 360deg;
+                property <angle> t2: mod(animation-tick() / 19s, 1) * 360deg;
+                property <angle> t3: mod(animation-tick() / 23s, 1) * 360deg;
+
+                if root.now-has-backdrop: Image {
+                    source: root.now-backdrop;
+                    x: -parent.width * 0.08;
+                    y: -parent.height * 0.08;
+                    width: parent.width * 1.16;
+                    height: parent.height * 1.16;
+                    image-fit: ImageFit.cover;
+                    opacity: (Theme.light ? 0.45 : 0.60) + fullscreen-player.pulse * 0.25;
+                }
+
+                // Orbe 1 : couleur d'accentuation
+                Rectangle {
+                    property <length> base-size: min(parent.width, parent.height) * 0.58;
+                    width: base-size * (0.85 + fullscreen-player.energy * 0.55 + fullscreen-player.pulse * 0.45);
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    x: parent.width * 0.22 - self.width / 2 + cos(fullscreen-player.t1) * parent.width * 0.14;
+                    y: parent.height * 0.32 - self.height / 2 + sin(fullscreen-player.t1) * parent.height * 0.12;
+                    background: @radial-gradient(circle, Theme.accent.transparentize(max(0.15, (Theme.light ? 0.50 : 0.38) - fullscreen-player.pulse * 0.22)) 0%, transparent 70%);
+                }
+
+                // Orbe 2 : teinte de la pochette
+                Rectangle {
+                    property <length> base-size: min(parent.width, parent.height) * 0.54;
+                    width: base-size * (0.85 + fullscreen-player.pulse * 0.65);
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    x: parent.width * 0.76 - self.width / 2 + sin(fullscreen-player.t2) * parent.width * 0.15;
+                    y: parent.height * 0.64 - self.height / 2 + cos(fullscreen-player.t2) * parent.height * 0.14;
+                    background: @radial-gradient(circle, root.now-tint.transparentize(max(0.15, (Theme.light ? 0.48 : 0.35) - fullscreen-player.pulse * 0.22)) 0%, transparent 70%);
+                }
+
+                // Orbe 3 : mélange doux
+                Rectangle {
+                    property <length> base-size: min(parent.width, parent.height) * 0.46;
+                    width: base-size * (0.85 + fullscreen-player.energy * 0.48 + fullscreen-player.pulse * 0.30);
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    x: parent.width * 0.52 - self.width / 2 + cos(fullscreen-player.t3) * parent.width * 0.18;
+                    y: parent.height * 0.48 - self.height / 2 + sin(fullscreen-player.t3) * parent.height * 0.16;
+                    background: @radial-gradient(circle, Theme.accent.mix(root.now-tint, 0.5).transparentize(max(0.18, (Theme.light ? 0.54 : 0.42) - fullscreen-player.energy * 0.20)) 0%, transparent 70%);
+                }
+
+                // Voile de contraste adapté au thème
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: Theme.light
+                        ? @linear-gradient(180deg, #f5f6fa88 0%, #f5f6facc 60%, #f5f6fae6 100%)
+                        : @linear-gradient(180deg, #0c0e1366 0%, #0c0e13b8 60%, #0c0e13e0 100%);
+                }
+
+                TouchArea {
+                    // Empêche les clics de traverser vers l'interface en dessous.
+                }
+
+                VerticalLayout {
+                    padding: root.compact ? 18px : 32px;
+                    spacing: root.compact ? 14px : 20px;
+                    alignment: space-between;
+
+                    // En-tête : bouton pour rabattre
+                    HorizontalLayout {
+                        alignment: space-between;
+                        cross-axis-alignment: center;
+                        Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 20px;
+                            background: close-fs.has-hover ? Theme.bg-surface-hover : Theme.bg-surface.transparentize(0.35);
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            animate background { duration: 140ms; easing: ease; }
+                            VectorIcon {
+                                width: 18px;
+                                height: 18px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                commands: "M 6 9 L 12 15 L 18 9";
+                                ink: Theme.text-primary;
+                            }
+                            close-fs := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.player-expanded = false; }
+                            }
+                        }
+                        Text {
+                            text: "En cours de lecture";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            font-weight: 700;
+                            letter-spacing: 1.2px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { width: 40px; height: 40px; }
+                    }
+
+                    // Centre : grande pochette + infos morceau
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 18px;
+                        vertical-stretch: 1;
+
+                        Rectangle {
+                            property <length> base-cover: clamp(min(fullscreen-player.width * 0.40, fullscreen-player.height * 0.36), 180px, 340px);
+                            height: base-cover;
+                            CoverArt {
+                                width: parent.base-cover;
+                                height: self.width;
+                                x: (parent.width - self.width) / 2;
+                                y: 0px;
+                                radius: 22px;
+                                mark-size: 48px;
+                                cover: root.now-cover;
+                                has-cover: root.now-has-cover;
+                                tint: root.now-tint;
+                                mark: "♪";
+                                border-width: 1px;
+                                border-color: #ffffff28;
+                                drop-shadow-blur: 28px + fullscreen-player.pulse * 24px;
+                                drop-shadow-offset-y: 12px;
+                                drop-shadow-color: #00000088;
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+                            alignment: center;
+                            Text {
+                                text: root.now-title;
+                                color: Theme.text-primary;
+                                font-size: root.compact ? 22px : 28px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.buffering
+                                    ? "Mise en mémoire tampon…"
+                                    : (root.now-album != "" ? root.now-artist + " · " + root.now-album : root.now-artist);
+                                color: root.buffering ? #5ee0c5 : Theme.text-secondary;
+                                font-size: 15px;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    // Bas : toutes les commandes de lecture
+                    HorizontalLayout {
+                        alignment: center;
+                        VerticalLayout {
+                            width: min(620px, fullscreen-player.width - 48px);
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: root.time-current;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    width: 50px;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                                SeekControl {
+                                    horizontal-stretch: 1;
+                                    value: root.progress;
+                                    accent: player.accent;
+                                    label: "Progression";
+                                    scrubbing: root.scrubbing;
+                                    changed(value) => { root.scrubbing = true; root.progress = value; }
+                                    released(value) => { root.scrubbing = false; root.seek(value); }
+                                }
+                                Text {
+                                    text: root.time-total;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    width: 50px;
+                                    horizontal-alignment: left;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                cross-axis-alignment: center;
+                                spacing: root.compact ? 6px : 14px;
+                                height: 76px;
+                                PlayerIcon {
+                                    slot: 46px;
+                                    icon: player.icon-shuffle;
+                                    active: root.shuffle;
+                                    accent: player.accent;
+                                    label: root.shuffle ? "Lecture aléatoire activée" : "Lecture aléatoire";
+                                    clicked => { root.toggle-shuffle(); }
+                                }
+                                PlayerIcon {
+                                    slot: 48px;
+                                    icon: player.icon-prev;
+                                    accent: player.accent;
+                                    label: "Piste précédente";
+                                    clicked => { root.prev(); }
+                                }
+                                PlayButton {
+                                    slot: 76px;
+                                    playing: root.playing;
+                                    accent: player.accent;
+                                    clicked => { root.toggle-play(); }
+                                }
+                                PlayerIcon {
+                                    slot: 48px;
+                                    icon: player.icon-next;
+                                    accent: player.accent;
+                                    label: "Piste suivante";
+                                    clicked => { root.next-track(); }
+                                }
+                                PlayerIcon {
+                                    slot: 46px;
+                                    icon: root.repeat-mode == 2 ? player.icon-repeat-one : player.icon-repeat;
+                                    active: root.repeat-mode != 0;
+                                    accent: player.accent;
+                                    label: root.repeat-mode == 1 ? "Répéter tout" : root.repeat-mode == 2 ? "Répéter un titre" : "Répéter";
+                                    clicked => { root.cycle-repeat(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                cross-axis-alignment: center;
+                                PlayerIcon {
+                                    slot: 40px;
+                                    icon: player.icon-queue;
+                                    active: root.page == 4;
+                                    accent: player.accent;
+                                    label: "File d'attente";
+                                    clicked => {
+                                        root.player-expanded = false;
+                                        root.navigate(4);
+                                    }
+                                }
+                                HorizontalLayout {
+                                    width: 180px;
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+                                    PlayerIcon {
+                                        slot: 36px;
+                                        icon: player.icon-volume;
+                                        accent: player.accent;
+                                        label: root.volume <= 0.001 ? "Rétablir le son" : "Couper le son";
+                                        clicked => {
+                                            if (root.volume <= 0.001) {
+                                                root.volume-changed(root.audible);
+                                            } else {
+                                                root.volume-changed(0);
+                                            }
+                                        }
+                                    }
+                                    SeekControl {
+                                        horizontal-stretch: 1;
+                                        value: root.volume;
+                                        accent: player.accent;
+                                        label: "Volume";
+                                        scrubbing: false;
+                                        changed(value) => { root.volume-changed(value); }
+                                        released(value) => { root.volume-changed(value); }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

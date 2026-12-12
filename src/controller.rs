@@ -400,6 +400,21 @@ fn launch() -> Result<(), String> {
         },
     );
 
+    let ui_audio = ui.clone_strong();
+    let session_audio = session.clone();
+    let audio_timer = slint::Timer::default();
+    audio_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(40),
+        move || {
+            if ui_audio.get_player_expanded() {
+                let snap = session_audio.borrow().player.shared().snapshot();
+                ui_audio.set_audio_energy(snap.energy);
+                ui_audio.set_audio_pulse(snap.beat_pulse);
+            }
+        },
+    );
+
     ui.run().map_err(|err| err.to_string())?;
     flush_config(&mut session.borrow_mut());
     Ok(())
@@ -855,9 +870,14 @@ fn logout(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models) {
     ui.set_password("".into());
     ui.set_playing(false);
     ui.set_buffering(false);
+    ui.set_player_expanded(false);
     ui.set_now_title("Aucune lecture".into());
     ui.set_now_artist("".into());
+    ui.set_now_album("".into());
     ui.set_now_has_cover(false);
+    ui.set_now_has_backdrop(false);
+    ui.set_audio_energy(0.0);
+    ui.set_audio_pulse(0.0);
     apply_theme(ui, &session.borrow());
     ui.set_progress(0.0);
     ui.set_current_id("".into());
@@ -1921,6 +1941,7 @@ fn play_index(ui: &AppWindow, session: &mut Session, index: usize) {
     ui.set_queue_index(index as i32);
     ui.set_current_id(track.id.clone().into());
     ui.set_now_title(track.title.clone().into());
+    ui.set_now_album(track.album.clone().into());
     ui.set_now_artist(
         if track.artist.is_empty() {
             track.album.clone()
@@ -1945,11 +1966,18 @@ fn play_index(ui: &AppWindow, session: &mut Session, index: usize) {
         ui.set_now_cover(image);
         ui.set_now_has_cover(true);
         session.now_cover_url = mpris_cover_url(&cover_id).unwrap_or_default();
+        if let Some(backdrop) = cached_backdrop(session, &cover_id) {
+            ui.set_now_backdrop(backdrop);
+            ui.set_now_has_backdrop(true);
+        } else {
+            ui.set_now_has_backdrop(false);
+        }
         if session.dynamic_accent {
             ensure_cover_accent(session, &cover_id);
         }
     } else {
         ui.set_now_has_cover(false);
+        ui.set_now_has_backdrop(false);
         session.now_cover_url.clear();
         request_cover(session, &cover_id);
     }
@@ -2304,6 +2332,13 @@ fn apply_cover(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
     if session.now_cover_id == ready.id {
         ui.set_now_cover(image.clone());
         ui.set_now_has_cover(true);
+        let backdrop = session
+            .backdrops
+            .entry(ready.id.clone())
+            .or_insert_with(|| rgba_to_slint(&covers::soften(&ready.image)))
+            .clone();
+        ui.set_now_backdrop(backdrop);
+        ui.set_now_has_backdrop(true);
         session.now_cover_url = mpris_cover_url(&ready.id).unwrap_or_default();
         session.mpris_dirty = true;
         if let (Some(dark), Some(light)) = (
@@ -3101,6 +3136,7 @@ fn show_queue_shot(
 
 fn paint_now(ui: &AppWindow, track: &Track, progress: f32) {
     ui.set_now_title(track.title.clone().into());
+    ui.set_now_album(track.album.clone().into());
     ui.set_now_artist(track.artist.clone().into());
     ui.set_playing(true);
     ui.set_buffering(false);
