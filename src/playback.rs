@@ -188,6 +188,23 @@ pub fn artist_header(name: &str, album_count: u32, song_count: u32) -> DetailCop
     }
 }
 
+pub fn genre_header(name: &str, songs: &[Track]) -> DetailCopy {
+    let total: u32 = songs.iter().map(|song| song.duration).sum();
+    let facts = [
+        track_count_label(songs.len() as u32),
+        format_duration(total),
+    ]
+    .join(" · ");
+    DetailCopy {
+        kind: "GENRE".into(),
+        title: name.into(),
+        subtitle: facts.clone(),
+        facts,
+        extra: String::new(),
+        comment: String::new(),
+    }
+}
+
 fn track_count_label_kind(count: u32, one: &str, many: &str) -> String {
     if count <= 1 {
         format!("{count} {one}")
@@ -623,6 +640,7 @@ mod tests {
             title: id.into(),
             album: String::new(),
             artist: String::new(),
+            artist_id: String::new(),
             album_id: String::new(),
             cover_art: String::new(),
             track: 1,
@@ -631,6 +649,7 @@ mod tests {
             content_type: String::new(),
             year: 0,
             genre: String::new(),
+            genres: Vec::new(),
             bit_rate: 0,
             play_count: 0,
             starred: String::new(),

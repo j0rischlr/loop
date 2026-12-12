@@ -97,6 +97,52 @@ export struct HomeSpot {
     available: bool,
 }
 
+export struct GenreItem {
+    name: string,
+    meta: string,
+    initials: string,
+    tint: color,
+}
+
+component GenreCard inherits Rectangle {
+    in property <GenreItem> genre;
+    callback clicked();
+
+    height: 112px;
+    border-radius: 16px;
+    background: Theme.light
+        ? @linear-gradient(135deg, root.genre.tint.mix(#ffffff, 0.78), Theme.bg-surface 75%)
+        : @linear-gradient(135deg, root.genre.tint.darker(0.55), Theme.bg-surface 75%);
+    border-width: 1px;
+    border-color: area.has-hover ? Theme.accent : Theme.border;
+    animate border-color { duration: 140ms; easing: ease; }
+    clip: true;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 6px;
+        alignment: end;
+        Text {
+            text: root.genre.name;
+            color: Theme.text-primary;
+            font-size: 16px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        if root.genre.meta != "": Text {
+            text: root.genre.meta;
+            color: Theme.text-muted;
+            font-size: 12px;
+            overflow: elide;
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component Field inherits Rectangle {
     in property <string> label;
     in-out property <string> value;
@@ -122,8 +168,10 @@ component Field inherits Rectangle {
 
             input := TextInput {
                 x: 14px;
-                y: (parent.height - self.height) / 2;
+                y: 0px;
                 width: parent.width - 28px;
+                height: parent.height;
+                vertical-alignment: center;
                 text <=> root.value;
                 font-size: 15px;
                 color: Theme.text-primary;
@@ -168,7 +216,7 @@ component NavButton inherits Rectangle {
     callback clicked();
     height: 42px;
     border-radius: 12px;
-    background: root.active ? Theme.accent-soft : (nav.has-hover ? #1a2030 : transparent);
+    background: root.active ? Theme.accent-soft : (nav.has-hover ? Theme.bg-surface-hover : transparent);
     animate background { duration: 140ms; easing: ease; }
     HorizontalLayout {
         padding-left: 12px;
@@ -182,7 +230,7 @@ component NavButton inherits Rectangle {
         }
         Text {
             text: root.label;
-            color: root.active ? Theme.text-primary : #c5ccdb;
+            color: root.active ? Theme.text-primary : Theme.text-secondary;
             font-size: 14px;
             font-weight: 600;
             vertical-alignment: center;
@@ -201,9 +249,11 @@ component HeroButton inherits Rectangle {
 
     height: 34px;
     border-radius: 17px;
-    background: root.primary ? (area.has-hover ? #f7f8fc : #ffffff) : (area.has-hover ? #ffffff22 : #ffffff10);
+    background: root.primary
+        ? (Theme.light ? (area.has-hover ? #252c40 : #141824) : (area.has-hover ? #f7f8fc : #ffffff))
+        : (Theme.light ? (area.has-hover ? #ffffffd8 : #ffffff99) : (area.has-hover ? #ffffff22 : #ffffff10));
     border-width: 1px;
-    border-color: root.primary ? transparent : #ffffff55;
+    border-color: root.primary ? transparent : (Theme.light ? #00000024 : #ffffff55);
     animate background { duration: 120ms; easing: ease; }
     HorizontalLayout {
         padding-left: 14px;
@@ -211,7 +261,7 @@ component HeroButton inherits Rectangle {
         alignment: center;
         Text {
             text: root.label;
-            color: root.primary ? #111318 : Theme.text-primary;
+            color: root.primary ? (Theme.light ? #ffffff : #111318) : (Theme.light ? #141824 : #f4f6fb);
             font-size: 13px;
             font-weight: 600;
             vertical-alignment: center;
@@ -230,7 +280,7 @@ component Chip inherits Rectangle {
 
     height: 36px;
     border-radius: 10px;
-    background: root.active ? #2a2458 : (area.has-hover ? Theme.bg-surface-hover : #1a1f2c);
+    background: root.active ? Theme.accent-soft : (area.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
     border-width: 1px;
     border-color: root.active ? Theme.accent : Theme.border;
     animate background { duration: 140ms; easing: ease; }
@@ -246,7 +296,7 @@ component Chip inherits Rectangle {
         cross-axis-alignment: center;
         Text {
             text: root.label;
-            color: root.active ? Theme.text-primary : #c9d0e0;
+            color: root.active ? Theme.text-primary : Theme.text-secondary;
             font-size: 13px;
             font-weight: 600;
             vertical-alignment: center;
@@ -304,9 +354,11 @@ component HomeBanner inherits Rectangle {
 
     height: root.compact ? 156px : 188px;
     border-radius: 18px;
-    background: #141822;
+    background: Theme.light ? #eef1f8 : #141822;
     border-width: 1px;
-    border-color: area.has-hover && root.spot.available ? #ffffff36 : #ffffff18;
+    border-color: Theme.light
+        ? (area.has-hover && root.spot.available ? #00000028 : #00000014)
+        : (area.has-hover && root.spot.available ? #ffffff36 : #ffffff18);
     animate border-color { duration: 150ms; easing: ease; }
     clip: true;
 
@@ -322,19 +374,25 @@ component HomeBanner inherits Rectangle {
     if !root.spot.has-backdrop: Rectangle {
         width: 100%;
         height: 100%;
-        background: @linear-gradient(135deg, root.spot.tint.darker(0.55), #12151d 70%);
+        background: Theme.light
+            ? @linear-gradient(135deg, root.spot.tint.mix(#ffffff, 0.72), #f5f6fa 70%)
+            : @linear-gradient(135deg, root.spot.tint.darker(0.55), #12151d 70%);
     }
 
     Rectangle {
         width: 100%;
         height: 100%;
-        background: @linear-gradient(90deg, #0c0e1399 0%, #0c0e13cc 58%, #0c0e13eb 100%);
+        background: Theme.light
+            ? @linear-gradient(90deg, #f5f6fa55 0%, #f5f6fab8 58%, #f5f6fae6 100%)
+            : @linear-gradient(90deg, #0c0e1399 0%, #0c0e13cc 58%, #0c0e13eb 100%);
     }
 
     Rectangle {
         width: 100%;
         height: 100%;
-        background: @linear-gradient(180deg, #0c0e1318 0%, #0c0e1399 100%);
+        background: Theme.light
+            ? @linear-gradient(180deg, #f5f6fa10 0%, #f5f6fa88 100%)
+            : @linear-gradient(180deg, #0c0e1318 0%, #0c0e1399 100%);
     }
 
     if root.spot.available: HorizontalLayout {
@@ -367,27 +425,27 @@ component HomeBanner inherits Rectangle {
 
             Text {
                 text: root.spot.kind;
-                color: #b7c2d9;
+                color: Theme.light ? #3b4459 : #b7c2d9;
                 font-size: 11px;
                 font-weight: 700;
                 letter-spacing: 1.4px;
             }
             Text {
                 text: root.spot.title;
-                color: #ffffff;
+                color: Theme.light ? #141824 : #ffffff;
                 font-size: root.compact ? 20px : 26px;
                 font-weight: 700;
                 overflow: elide;
             }
             if root.spot.subtitle != "": Text {
                 text: root.spot.subtitle;
-                color: #dce3f2;
+                color: Theme.light ? #2d3548 : #dce3f2;
                 font-size: 14px;
                 overflow: elide;
             }
             if root.spot.meta != "": Text {
                 text: root.spot.meta;
-                color: Theme.text-muted;
+                color: Theme.light ? #556078 : Theme.text-muted;
                 font-size: 12px;
                 overflow: elide;
             }
@@ -607,7 +665,7 @@ component ArtistLine inherits Rectangle {
         Text {
             text: root.artist.albums;
             width: 72px;
-            color: #d5dced;
+            color: Theme.text-secondary;
             font-size: 13px;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -615,7 +673,7 @@ component ArtistLine inherits Rectangle {
         if !root.narrow: Text {
             text: root.artist.tracks;
             width: 72px;
-            color: #d5dced;
+            color: Theme.text-secondary;
             font-size: 13px;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -623,7 +681,7 @@ component ArtistLine inherits Rectangle {
         if !root.narrow: Text {
             text: root.artist.plays;
             width: 84px;
-            color: #d5dced;
+            color: Theme.text-secondary;
             font-size: 13px;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -658,6 +716,16 @@ component PlaylistLine inherits Rectangle {
             horizontal-alignment: right;
             vertical-alignment: center;
         }
+        CoverArt {
+            width: 32px;
+            height: 32px;
+            radius: 4px;
+            mark-size: 12px;
+            cover: root.playlist.cover;
+            has-cover: root.playlist.has-cover;
+            tint: root.playlist.tint;
+            mark: root.playlist.initials;
+        }
         Text {
             text: root.playlist.name;
             color: Theme.text-primary;
@@ -670,7 +738,7 @@ component PlaylistLine inherits Rectangle {
         Text {
             text: root.playlist.duration;
             width: 96px;
-            color: #d5dced;
+            color: Theme.text-secondary;
             font-size: 13px;
             horizontal-alignment: right;
             vertical-alignment: center;
@@ -678,7 +746,7 @@ component PlaylistLine inherits Rectangle {
         Text {
             text: root.playlist.tracks;
             width: 72px;
-            color: #d5dced;
+            color: Theme.text-secondary;
             font-size: 13px;
             horizontal-alignment: right;
             vertical-alignment: center;
@@ -1099,7 +1167,7 @@ component DetailTrack inherits Rectangle {
         if !root.narrow: Text {
             text: root.track.album;
             width: 150px;
-            color: #c9d0e0;
+            color: Theme.text-secondary;
             font-size: 13px;
             overflow: elide;
             vertical-alignment: center;
@@ -1404,9 +1472,14 @@ export component AppWindow inherits Window {
     in-out property <bool> compact: self.width < 920px;
 
     in-out property <[AlbumItem]> albums: [];
+    in-out property <[AlbumItem]> artist-singles: [];
+    in-out property <[AlbumItem]> artist-albums: [];
+    in-out property <[PlaylistItem]> artist-playlists: [];
+    in-out property <[string]> artist-genres: [];
     in-out property <[ArtistItem]> artists: [];
     in-out property <[TrackItem]> tracks: [];
     in-out property <[PlaylistItem]> playlists: [];
+    in-out property <[GenreItem]> genres: [];
     in-out property <[AlbumItem]> search-albums: [];
     in-out property <[ArtistItem]> search-artists: [];
     in-out property <[TrackItem]> search-tracks: [];
@@ -1434,6 +1507,7 @@ export component AppWindow inherits Window {
     in-out property <HomeSpot> home-artist;
     in-out property <HomeSpot> home-album;
     in-out property <HomeSpot> home-playlist;
+    in-out property <HomeSpot> home-genre;
 
     in-out property <bool> playing: false;
     in-out property <bool> buffering: false;
@@ -1471,6 +1545,7 @@ export component AppWindow inherits Window {
     callback open-album(string);
     callback open-artist(string);
     callback open-playlist(string);
+    callback open-genre(string);
     callback play-tracks(int);
     callback detail-column(int);
     callback play-album(string);
@@ -1599,12 +1674,13 @@ export component AppWindow inherits Window {
                             border-width: 3px;
                             border-color: Theme.accent;
                             Rectangle {
+                                property <angle> phase: root.busy ? mod(animation-tick() / 1s, 1) * 360deg : -45deg;
                                 width: 10px;
                                 height: 10px;
                                 border-radius: 5px;
                                 background: #5ee0c5;
-                                x: 18px;
-                                y: 4px;
+                                x: root.busy ? (parent.width - self.width) / 2 + cos(phase) * 11px : 18px;
+                                y: root.busy ? (parent.height - self.height) / 2 + sin(phase) * 11px : 4px;
                             }
                         }
                         Text {
@@ -1786,6 +1862,7 @@ export component AppWindow inherits Window {
                         NavButton { label: root.compact ? "A" : "Albums"; active: root.page == 0 || (root.page == 5 && root.nav-section == 0); clicked => { root.navigate(0); } }
                         NavButton { label: root.compact ? "Ar" : "Artistes"; active: root.page == 1 || root.page == 6 || (root.page == 5 && root.nav-section == 1); clicked => { root.navigate(1); } }
                         NavButton { label: root.compact ? "P" : "Playlists"; active: root.page == 2 || (root.page == 5 && root.nav-section == 2); clicked => { root.navigate(2); } }
+                        NavButton { label: root.compact ? "G" : "Genres"; active: root.page == 9 || (root.page == 5 && root.nav-section == 3); clicked => { root.navigate(9); } }
                         Rectangle { vertical-stretch: 1; }
                         NavButton { label: root.compact ? "Pa" : "Paramètres"; active: root.page == 8; clicked => { root.navigate(8); } }
                         if !root.compact: HorizontalLayout {
@@ -2246,26 +2323,105 @@ export component AppWindow inherits Window {
                                     compact: root.compact;
                                     clicked => { root.open-playlist(root.home-playlist.id); }
                                 }
+                                HomeBanner {
+                                    spot: root.home-genre;
+                                    compact: root.compact;
+                                    clicked => { root.open-genre(root.home-genre.id); }
+                                }
                             }
                         }
 
-                        if root.page == 0 || root.page == 6: Flickable {
+                        if root.page == 9: Flickable {
+                            width: 100%;
+                            height: 100%;
+                            property <length> cell-w: 210px;
+                            property <length> cell-h: 124px;
+                            property <int> columns: max(2, floor((self.width - 36px) / cell-w));
+                            property <float> rows: ceil(max(root.genres.length, 1) * 1.0 / max(columns, 1));
+                            content-height: rows * cell-h + 24px;
+                            content-width: self.width;
+
+                            if root.genres.length == 0: Text {
+                                x: 28px;
+                                y: 12px;
+                                text: "Aucun genre pour le moment.";
+                                color: Theme.text-muted;
+                            }
+
+                            for genre[i] in root.genres: GenreCard {
+                                x: 24px + mod(i, parent.columns) * parent.cell-w;
+                                y: 8px + floor(i * 1.0 / max(parent.columns, 1)) * parent.cell-h;
+                                width: parent.cell-w - 14px;
+                                genre: genre;
+                                clicked => { root.open-genre(genre.name); }
+                            }
+                        }
+
+                        if root.page == 0: Flickable {
                             width: 100%;
                             height: 100%;
                             property <length> cell-w: 176px;
                             property <length> cell-h: 236px;
                             property <int> columns: max(2, floor((self.width - 36px) / cell-w));
                             property <float> rows: ceil(max(root.albums.length, 1) * 1.0 / max(columns, 1));
-                            property <length> head: root.page == 6 ? 332px : 0px;
-                            content-height: head + rows * cell-h + (root.has-more ? 64px : 24px);
+                            content-height: rows * cell-h + (root.has-more ? 64px : 24px);
                             content-width: self.width;
 
-                            if root.page == 6: Rectangle {
+                            if root.albums.length == 0: Text {
+                                x: 28px;
+                                y: 12px;
+                                text: "Aucun album pour le moment.";
+                                color: Theme.text-muted;
+                            }
+
+                            for album[i] in root.albums: AlbumCard {
+                                x: 24px + mod(i, parent.columns) * parent.cell-w;
+                                y: floor(i * 1.0 / max(parent.columns, 1)) * parent.cell-h;
+                                width: 164px;
+                                height: 220px;
+                                bare: false;
+                                album: album;
+                                open => { root.open-album(album.id); }
+                                play => { root.play-album(album.id); }
+                            }
+
+                            if root.has-more: Chip {
+                                x: 24px;
+                                y: parent.rows * parent.cell-h;
+                                width: 160px;
+                                label: "Charger plus";
+                                clicked => { root.load-more(); }
+                            }
+                        }
+
+                        if root.page == 6: artist-page := Flickable {
+                            width: 100%;
+                            height: 100%;
+                            property <length> cell-w: 176px;
+                            property <length> cell-h: 242px;
+                            property <int> columns: max(2, floor((self.width - 48px) / cell-w));
+                            property <length> singles-h: root.artist-singles.length > 0
+                                ? 44px + ceil(root.artist-singles.length * 1.0 / max(columns, 1)) * cell-h
+                                : 0px;
+                            property <length> albums-h: root.artist-albums.length > 0
+                                ? 44px + ceil(root.artist-albums.length * 1.0 / max(columns, 1)) * cell-h
+                                : 0px;
+                            property <length> playlists-h: root.artist-playlists.length > 0
+                                ? 44px + ceil(root.artist-playlists.length * 1.0 / max(columns, 1)) * cell-h
+                                : 0px;
+                            content-height: artist-hero.height + singles-h + albums-h + playlists-h + 48px;
+                            content-width: self.width;
+
+                            artist-hero := Rectangle {
                                 x: 0px;
                                 y: 0px;
                                 width: parent.width;
-                                height: 300px;
+                                height: root.compact ? 200px : 268px;
                                 clip: true;
+                                property <string> icon-play: "M 6 4 L 20 12 L 6 20 Z";
+                                property <string> icon-shuffle: "M 18 14 L 22 18 L 18 22 M 18 2 L 22 6 L 18 10 M 2 18 h 1.973 a 4 4 0 0 0 3.3 -1.7 l 5.454 -8.6 a 4 4 0 0 1 3.3 -1.7 H 22 M 2 6 h 1.972 a 4 4 0 0 1 3.6 2.2 M 22 18 h -6.041 a 4 4 0 0 1 -3.3 -1.8 l -0.359 -0.45";
+                                property <string> icon-next: "M 5 4 L 15 12 L 5 20 Z M 19 5 V 19";
+                                property <string> icon-add: "M 12 5 V 19 M 5 12 H 19";
                                 if root.detail-has-backdrop: Image {
                                     source: root.detail-backdrop;
                                     x: -parent.width * 0.08;
@@ -2277,119 +2433,244 @@ export component AppWindow inherits Window {
                                 Rectangle {
                                     width: 100%;
                                     height: 100%;
-                                    background: @linear-gradient(90deg, #0c0e1366 0%, #0c0e13d8 70%, #0c0e13 100%);
+                                    background: Theme.light
+                                        ? @linear-gradient(90deg, #f5f6fa44 0%, #f5f6fab8 70%, #f5f6fa 100%)
+                                        : @linear-gradient(90deg, #0c0e1366 0%, #0c0e13d8 70%, #0c0e13 100%);
                                 }
                                 Rectangle {
                                     width: 100%;
                                     height: 100%;
-                                    background: @linear-gradient(180deg, #0c0e1300 0%, #0c0e1380 58%, #0c0e13 100%);
+                                    background: Theme.light
+                                        ? @linear-gradient(180deg, #f5f6fa00 0%, #f5f6fa80 58%, #f5f6fa 100%)
+                                        : @linear-gradient(180deg, #0c0e1300 0%, #0c0e1380 58%, #0c0e13 100%);
+                                }
+
+                                HorizontalLayout {
+                                    x: 24px;
+                                    y: 20px;
+                                    width: parent.width - 48px;
+                                    height: root.compact ? 156px : 220px;
+                                    spacing: 24px;
+                                    alignment: start;
+                                    cross-axis-alignment: center;
+                                    CoverArt {
+                                        width: root.compact ? 132px : 220px;
+                                        height: self.width;
+                                        radius: 16px;
+                                        mark-size: 38px;
+                                        cover: root.detail-cover;
+                                        has-cover: root.detail-has-cover;
+                                        tint: root.detail-tint;
+                                        mark: root.detail-mark;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 6px;
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: root.detail-kind;
+                                            color: Theme.accent-text;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            letter-spacing: 1.4px;
+                                        }
+                                        Text {
+                                            text: root.detail-title;
+                                            color: Theme.text-primary;
+                                            font-size: root.compact ? 24px : 32px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: root.detail-subtitle;
+                                            color: Theme.text-secondary;
+                                            font-size: 14px;
+                                        }
+                                        if root.artist-genres.length > 0: HorizontalLayout {
+                                            spacing: 6px;
+                                            padding-top: 2px;
+                                            alignment: start;
+                                            for g in root.artist-genres: Rectangle {
+                                                height: 24px;
+                                                border-radius: 12px;
+                                                background: Theme.light ? #ffffffb8 : #ffffff18;
+                                                border-width: 1px;
+                                                border-color: Theme.light ? #0000001c : #ffffff28;
+                                                HorizontalLayout {
+                                                    padding-left: 10px;
+                                                    padding-right: 10px;
+                                                    alignment: center;
+                                                    Text {
+                                                        text: g;
+                                                        color: Theme.text-primary;
+                                                        font-size: 11px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                                TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.open-genre(g); }
+                                                }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            padding-top: 10px;
+                                            alignment: start;
+                                            cross-axis-alignment: center;
+                                            ActionPill { primary: true; filled: true; label: "Lecture"; icon: artist-hero.icon-play; clicked => { root.play-tracks(0); } }
+                                            ActionPill { label: "Aléatoire"; icon: artist-hero.icon-shuffle; clicked => { root.play-tracks(-1); } }
+                                            ActionPill { label: "Lire ensuite"; icon: artist-hero.icon-next; clicked => { root.play-tracks(-2); } }
+                                            ActionPill { label: "Ajouter à la file"; icon: artist-hero.icon-add; clicked => { root.play-tracks(-3); } }
+                                        }
+                                    }
                                 }
                             }
 
-                            if root.page == 6: HorizontalLayout {
+                            if root.artist-singles.length == 0 && root.artist-albums.length == 0 && root.artist-playlists.length == 0: Text {
                                 x: 28px;
-                                y: 28px;
-                                width: parent.width - 56px;
-                                height: 188px;
-                                spacing: 22px;
-                                alignment: start;
-                                CoverArt {
-                                    width: 168px;
-                                    height: 168px;
-                                    radius: 2px;
-                                    mark-size: 36px;
-                                    cover: root.detail-cover;
-                                    has-cover: root.detail-has-cover;
-                                    tint: root.detail-tint;
-                                    mark: root.detail-mark;
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    spacing: 6px;
-                                    horizontal-stretch: 1;
-                                    Text {
-                                        text: root.detail-kind;
-                                        color: #d5dced;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        letter-spacing: 1.4px;
-                                    }
-                                    Text {
-                                        text: root.detail-title;
-                                        color: #ffffff;
-                                        font-size: root.compact ? 32px : 44px;
-                                        font-weight: 700;
-                                        overflow: elide;
-                                    }
-                                    Text {
-                                        text: root.detail-subtitle;
-                                        color: #e6ebf6;
-                                        font-size: 14px;
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        padding-top: 10px;
-                                        alignment: start;
-                                        HeroButton { primary: true; label: "Lecture"; clicked => { root.play-tracks(0); } }
-                                        HeroButton { label: "Ensuite"; clicked => { root.play-tracks(-2); } }
-                                        HeroButton { label: "À la fin"; clicked => { root.play-tracks(-3); } }
-                                    }
-                                }
-                            }
-
-                            if root.page == 6: HorizontalLayout {
-                                x: 28px;
-                                y: parent.head - 40px;
-                                height: 28px;
-                                spacing: 10px;
-                                alignment: start;
-                                Text {
-                                    text: "Albums";
-                                    color: #ffffff;
-                                    font-size: 22px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                }
-                                Rectangle {
-                                    y: 4px;
-                                    width: 26px;
-                                    height: 22px;
-                                    border-radius: 6px;
-                                    background: Theme.bg-surface-hover;
-                                    Text {
-                                        text: root.albums.length;
-                                        color: Theme.text-primary;
-                                        font-size: 12px;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-
-                            if root.albums.length == 0: Text {
-                                x: 28px;
-                                y: parent.head + 12px;
-                                text: "Aucun album pour le moment.";
+                                y: artist-hero.height + 16px;
+                                text: "Aucun élément pour cet artiste.";
                                 color: Theme.text-muted;
                             }
 
-                            for album[i] in root.albums: AlbumCard {
-                                x: 24px + mod(i, parent.columns) * parent.cell-w;
-                                y: parent.head + floor(i * 1.0 / max(parent.columns, 1)) * parent.cell-h;
-                                width: root.page == 6 ? 164px : 164px;
-                                height: root.page == 6 ? 230px : 220px;
-                                bare: root.page == 6;
-                                album: album;
-                                open => { root.open-album(album.id); }
-                                play => { root.play-album(album.id); }
+                            if root.artist-singles.length > 0: Rectangle {
+                                x: 0px;
+                                y: artist-hero.height;
+                                width: parent.width;
+                                height: singles-h;
+                                HorizontalLayout {
+                                    x: 28px;
+                                    y: 4px;
+                                    height: 28px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Singles";
+                                        color: Theme.text-primary;
+                                        font-size: 20px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        y: 3px;
+                                        width: 26px;
+                                        height: 22px;
+                                        border-radius: 6px;
+                                        background: Theme.bg-surface-hover;
+                                        Text {
+                                            text: root.artist-singles.length;
+                                            color: Theme.text-primary;
+                                            font-size: 12px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                for album[i] in root.artist-singles: AlbumCard {
+                                    x: 24px + mod(i, artist-page.columns) * artist-page.cell-w;
+                                    y: 40px + floor(i * 1.0 / max(artist-page.columns, 1)) * artist-page.cell-h;
+                                    width: 164px;
+                                    height: 230px;
+                                    bare: true;
+                                    album: album;
+                                    open => { root.open-album(album.id); }
+                                    play => { root.play-album(album.id); }
+                                }
                             }
 
-                            if root.has-more && root.page == 0: Chip {
-                                x: 24px;
-                                y: parent.head + parent.rows * parent.cell-h;
-                                width: 160px;
-                                label: "Charger plus";
-                                clicked => { root.load-more(); }
+                            if root.artist-albums.length > 0: Rectangle {
+                                x: 0px;
+                                y: artist-hero.height + singles-h;
+                                width: parent.width;
+                                height: albums-h;
+                                HorizontalLayout {
+                                    x: 28px;
+                                    y: 4px;
+                                    height: 28px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Albums";
+                                        color: Theme.text-primary;
+                                        font-size: 20px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        y: 3px;
+                                        width: 26px;
+                                        height: 22px;
+                                        border-radius: 6px;
+                                        background: Theme.bg-surface-hover;
+                                        Text {
+                                            text: root.artist-albums.length;
+                                            color: Theme.text-primary;
+                                            font-size: 12px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                for album[i] in root.artist-albums: AlbumCard {
+                                    x: 24px + mod(i, artist-page.columns) * artist-page.cell-w;
+                                    y: 40px + floor(i * 1.0 / max(artist-page.columns, 1)) * artist-page.cell-h;
+                                    width: 164px;
+                                    height: 230px;
+                                    bare: true;
+                                    album: album;
+                                    open => { root.open-album(album.id); }
+                                    play => { root.play-album(album.id); }
+                                }
+                            }
+
+                            if root.artist-playlists.length > 0: Rectangle {
+                                x: 0px;
+                                y: artist-hero.height + singles-h + albums-h;
+                                width: parent.width;
+                                height: playlists-h;
+                                HorizontalLayout {
+                                    x: 28px;
+                                    y: 4px;
+                                    height: 28px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Playlists";
+                                        color: Theme.text-primary;
+                                        font-size: 20px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        y: 3px;
+                                        width: 26px;
+                                        height: 22px;
+                                        border-radius: 6px;
+                                        background: Theme.bg-surface-hover;
+                                        Text {
+                                            text: root.artist-playlists.length;
+                                            color: Theme.text-primary;
+                                            font-size: 12px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                for playlist[i] in root.artist-playlists: JacketCard {
+                                    x: 24px + mod(i, artist-page.columns) * artist-page.cell-w;
+                                    y: 40px + floor(i * 1.0 / max(artist-page.columns, 1)) * artist-page.cell-h;
+                                    width: 164px;
+                                    height: 224px;
+                                    name: playlist.name;
+                                    meta: playlist.meta;
+                                    cover: playlist.cover;
+                                    has-cover: playlist.has-cover;
+                                    tint: playlist.tint;
+                                    mark: playlist.initials;
+                                    open => { root.open-playlist(playlist.id); }
+                                }
                             }
                         }
 
@@ -2711,7 +2992,7 @@ export component AppWindow inherits Window {
                                     }
                                     if root.detail-comment != "": Text {
                                         text: root.detail-comment;
-                                        color: #c9d0e0;
+                                        color: Theme.text-secondary;
                                         font-size: 13px;
                                         wrap: word-wrap;
                                     }

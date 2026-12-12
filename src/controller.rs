@@ -18,13 +18,13 @@ use loop_core::audio::{Player, Snapshot};
 use loop_core::config::{self, Config};
 use loop_core::covers::{self};
 use loop_core::keystore;
-use loop_core::models::{Album, Artist, Playlist, Track};
+use loop_core::models::{Album, Artist, Genre, Playlist, Track};
 use loop_core::playback::{self, PrevAction, RepeatMode};
 use loop_core::SubsonicClient;
 use slint::{ComponentHandle, Model, VecModel};
 use souvlaki::{MediaControlEvent, SeekDirection};
 
-use crate::{AlbumItem, AppWindow, ArtistItem, HomeSpot, PlaylistItem, Theme, TrackItem};
+use crate::{AlbumItem, AppWindow, ArtistItem, GenreItem, HomeSpot, PlaylistItem, Theme, TrackItem};
 
 const PAGE_SIZE: u32 = 60;
 
@@ -65,6 +65,8 @@ enum UiEvent {
     ArtistTracks {
         token: u64,
         songs: Vec<Track>,
+        playlists: Vec<Playlist>,
+        fetched_playlists: Vec<(String, Vec<Track>)>,
     },
     Playlist {
         token: u64,
@@ -79,8 +81,19 @@ enum UiEvent {
         artist: Option<Artist>,
         album: Option<Album>,
         playlist: Option<Playlist>,
+        genre: Option<Genre>,
         artists_cache: Option<Vec<Artist>>,
         playlists_cache: Option<Vec<Playlist>>,
+        genres_cache: Option<Vec<Genre>>,
+    },
+    Genres {
+        token: u64,
+        result: Result<Vec<Genre>, String>,
+    },
+    GenreDetail {
+        token: u64,
+        name: String,
+        result: Result<Vec<Track>, String>,
     },
 }
 
@@ -89,6 +102,7 @@ enum CoverKind {
     Artist(Artist),
     /// Mosaïque des pochettes de titres, quand la playlist n'a pas de coverArt.
     Mosaic(String),
+    GenreMosaic(String),
 }
 
 struct CoverJob {
@@ -120,9 +134,13 @@ struct Session {
     has_more: bool,
     artists: Vec<Artist>,
     playlists: Vec<Playlist>,
+    genres: Vec<Genre>,
     artist_name: String,
     artist_albums: Vec<Album>,
+    artist_singles: Vec<Album>,
+    artist_playlists: Vec<Playlist>,
     artist_tracks: Vec<Track>,
+    playlist_tracks_cache: HashMap<String, Vec<Track>>,
     detail_tracks: Vec<Track>,
     detail_source: Vec<Track>,
     detail_sort: playback::DetailSort,
@@ -140,6 +158,7 @@ struct Session {
     token_albums: u64,
     token_artists: u64,
     token_playlists: u64,
+    token_genres: u64,
     token_detail: u64,
     token_artist: u64,
     token_playlist: u64,
@@ -149,6 +168,7 @@ struct Session {
     home_artist_key: String,
     home_album_key: String,
     home_playlist_key: String,
+    home_genre_key: String,
     cover_gen: u64,
     asked: HashSet<String>,
     images: HashMap<String, slint::Image>,
@@ -176,9 +196,14 @@ struct Session {
 
 struct Models {
     albums: Rc<VecModel<AlbumItem>>,
+    artist_singles: Rc<VecModel<AlbumItem>>,
+    artist_albums: Rc<VecModel<AlbumItem>>,
+    artist_playlists: Rc<VecModel<PlaylistItem>>,
+    artist_genres: Rc<VecModel<slint::SharedString>>,
     artists: Rc<VecModel<ArtistItem>>,
     tracks: Rc<VecModel<TrackItem>>,
     playlists: Rc<VecModel<PlaylistItem>>,
+    genres: Rc<VecModel<GenreItem>>,
     search_albums: Rc<VecModel<AlbumItem>>,
     search_artists: Rc<VecModel<ArtistItem>>,
     search_tracks: Rc<VecModel<TrackItem>>,
@@ -255,9 +280,13 @@ fn launch() -> Result<(), String> {
         has_more: false,
         artists: Vec::new(),
         playlists: Vec::new(),
+        genres: Vec::new(),
         artist_name: String::new(),
         artist_albums: Vec::new(),
+        artist_singles: Vec::new(),
+        artist_playlists: Vec::new(),
         artist_tracks: Vec::new(),
+        playlist_tracks_cache: HashMap::new(),
         detail_tracks: Vec::new(),
         detail_source: Vec::new(),
         detail_sort: playback::DetailSort::default(),
@@ -275,6 +304,7 @@ fn launch() -> Result<(), String> {
         token_albums: 0,
         token_artists: 0,
         token_playlists: 0,
+        token_genres: 0,
         token_detail: 0,
         token_artist: 0,
         token_playlist: 0,
@@ -284,6 +314,7 @@ fn launch() -> Result<(), String> {
         home_artist_key: String::new(),
         home_album_key: String::new(),
         home_playlist_key: String::new(),
+        home_genre_key: String::new(),
         cover_gen: 1,
         asked: HashSet::new(),
         images: HashMap::new(),
@@ -311,18 +342,28 @@ fn launch() -> Result<(), String> {
 
     let models = Rc::new(Models {
         albums: Rc::new(VecModel::from(Vec::new())),
+        artist_singles: Rc::new(VecModel::from(Vec::new())),
+        artist_albums: Rc::new(VecModel::from(Vec::new())),
+        artist_playlists: Rc::new(VecModel::from(Vec::new())),
+        artist_genres: Rc::new(VecModel::from(Vec::new())),
         artists: Rc::new(VecModel::from(Vec::new())),
         tracks: Rc::new(VecModel::from(Vec::new())),
         playlists: Rc::new(VecModel::from(Vec::new())),
+        genres: Rc::new(VecModel::from(Vec::new())),
         search_albums: Rc::new(VecModel::from(Vec::new())),
         search_artists: Rc::new(VecModel::from(Vec::new())),
         search_tracks: Rc::new(VecModel::from(Vec::new())),
         queue: Rc::new(VecModel::from(Vec::new())),
     });
     ui.set_albums(models.albums.clone().into());
+    ui.set_artist_singles(models.artist_singles.clone().into());
+    ui.set_artist_albums(models.artist_albums.clone().into());
+    ui.set_artist_playlists(models.artist_playlists.clone().into());
+    ui.set_artist_genres(models.artist_genres.clone().into());
     ui.set_artists(models.artists.clone().into());
     ui.set_tracks(models.tracks.clone().into());
     ui.set_playlists(models.playlists.clone().into());
+    ui.set_genres(models.genres.clone().into());
     ui.set_search_albums(models.search_albums.clone().into());
     ui.set_search_artists(models.search_artists.clone().into());
     ui.set_search_tracks(models.search_tracks.clone().into());
@@ -410,6 +451,9 @@ fn spawn_cover_workers(
                 }
                 CoverKind::Mosaic(playlist_id) => {
                     covers::load_cached_or_fetch(&id, || client.playlist_mosaic(&playlist_id))
+                }
+                CoverKind::GenreMosaic(genre) => {
+                    covers::load_cached_or_fetch(&id, || client.genre_mosaic(&genre))
                 }
                 CoverKind::Cover => covers::load_cached_or_fetch(&id, || client.cover(&id, 300)),
             };
@@ -526,6 +570,10 @@ fn wire(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Rc<Models>) {
     let ui_playlist = ui.clone_strong();
     let session_playlist = session.clone();
     ui.on_open_playlist(move |id| open_playlist(&ui_playlist, &session_playlist, id.to_string()));
+
+    let ui_genre = ui.clone_strong();
+    let session_genre = session.clone();
+    ui.on_open_genre(move |name| open_genre(&ui_genre, &session_genre, name.to_string()));
 
     let ui_tracks = ui.clone_strong();
     let session_tracks = session.clone();
@@ -779,10 +827,16 @@ fn logout(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models) {
         session.queue.clear();
         session.queue_origin.clear();
         session.library.clear();
+        session.playlist_tracks_cache.clear();
+        session.artist_albums.clear();
+        session.artist_singles.clear();
+        session.artist_playlists.clear();
         session.home_loaded = false;
         session.home_artist_key.clear();
         session.home_album_key.clear();
         session.home_playlist_key.clear();
+        session.home_genre_key.clear();
+        session.genres.clear();
         session.backdrops.clear();
         session.asked.clear();
         session.cover_gen += 1;
@@ -863,13 +917,33 @@ fn navigate(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, pag
         3 => ui.set_page_title("Recherche".into()),
         4 => ui.set_page_title("File d'attente".into()),
         6 => {
-            let (name, albums) = {
+            let (name, singles, albums, playlists, images) = {
                 let session = session.borrow();
-                (session.artist_name.clone(), session.artist_albums.clone())
+                (
+                    session.artist_name.clone(),
+                    session.artist_singles.clone(),
+                    session.artist_albums.clone(),
+                    session.artist_playlists.clone(),
+                    session.images.clone(),
+                )
             };
             ui.set_page_title(name.into());
             ui.set_has_more(false);
-            show_albums(ui, session, models, &albums);
+            models.artist_singles.set_vec(
+                singles
+                    .iter()
+                    .map(|album| album_item(album, &images))
+                    .collect::<Vec<_>>(),
+            );
+            models.artist_albums.set_vec(
+                albums
+                    .iter()
+                    .map(|album| album_item(album, &images))
+                    .collect::<Vec<_>>(),
+            );
+            models
+                .artist_playlists
+                .set_vec(playlist_items(&playlists, &images));
         }
         7 => {
             ui.set_page_title("Accueil".into());
@@ -879,6 +953,12 @@ fn navigate(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, pag
         }
         8 => {
             ui.set_page_title("Paramètres".into());
+        }
+        9 => {
+            ui.set_page_title("Genres".into());
+            if session.borrow().genres.is_empty() {
+                request_genres(ui, session);
+            }
         }
         _ => {}
     }
@@ -1211,15 +1291,48 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                     } else {
                         ui.set_detail_has_cover(false);
                     }
+                    let (singles, albums): (Vec<Album>, Vec<Album>) =
+                        detail.albums.iter().cloned().partition(Album::is_single);
+                    let genres: Vec<slint::SharedString> =
+                        loop_core::models::collect_artist_genres(&detail.albums, &[])
+                            .into_iter()
+                            .take(8)
+                            .map(Into::into)
+                            .collect();
+                    let images = session.borrow().images.clone();
+                    models.artist_singles.set_vec(
+                        singles
+                            .iter()
+                            .map(|album| album_item(album, &images))
+                            .collect::<Vec<_>>(),
+                    );
+                    models.artist_albums.set_vec(
+                        albums
+                            .iter()
+                            .map(|album| album_item(album, &images))
+                            .collect::<Vec<_>>(),
+                    );
+                    models.artist_playlists.set_vec(Vec::new());
+                    models.artist_genres.set_vec(genres);
+
                     {
                         let mut session = session.borrow_mut();
                         session.artist_name = detail.artist.name.clone();
-                        session.artist_albums = detail.albums.clone();
+                        session.artist_singles = singles;
+                        session.artist_albums = albums;
+                        session.artist_playlists.clear();
                         session.artist_tracks.clear();
                         session.page = 6;
                         session.detail_cover_id = key.clone();
                         request_artist_image(&mut session, &detail.artist);
+                        for album in &detail.albums {
+                            request_cover(&mut session, album.cover_id());
+                        }
                         let ids: Vec<String> = detail.albums.iter().map(|album| album.id.clone()).collect();
+                        let artist_id = detail.artist.id.clone();
+                        let artist_name = detail.artist.name.clone();
+                        let known_playlists = session.playlists.clone();
+                        let pl_cache = session.playlist_tracks_cache.clone();
                         let client = session.client.clone();
                         let tx = session.tx.clone();
                         let token = session.token_artist;
@@ -1231,22 +1344,73 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                                         songs.extend(album.songs);
                                     }
                                 }
-                                let _ = tx.send(UiEvent::ArtistTracks { token, songs });
+                                let all_playlists = if known_playlists.is_empty() {
+                                    client.playlists().unwrap_or_default()
+                                } else {
+                                    known_playlists
+                                };
+                                let mut matching_playlists = Vec::new();
+                                let mut fetched_playlists = Vec::new();
+                                for pl in all_playlists {
+                                    let pl_songs = if let Some(cached) = pl_cache.get(&pl.id) {
+                                        cached.clone()
+                                    } else if let Ok(pl_detail) = client.playlist(&pl.id) {
+                                        fetched_playlists.push((pl.id.clone(), pl_detail.songs.clone()));
+                                        pl_detail.songs
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    if pl_songs
+                                        .iter()
+                                        .any(|t| t.matches_artist(&artist_id, &artist_name))
+                                    {
+                                        matching_playlists.push(pl);
+                                    }
+                                }
+                                let _ = tx.send(UiEvent::ArtistTracks {
+                                    token,
+                                    songs,
+                                    playlists: matching_playlists,
+                                    fetched_playlists,
+                                });
                             });
                         }
                     }
                     ui.set_page(6);
                     ui.set_page_title(detail.artist.name.clone().into());
                     ui.set_has_more(false);
-                    show_albums(ui, session, models, &detail.albums);
                 }
                 Err(message) => ui.set_error(message.into()),
             }
         }
-        UiEvent::ArtistTracks { token, songs } => {
+        UiEvent::ArtistTracks {
+            token,
+            songs,
+            playlists,
+            fetched_playlists,
+        } => {
             let mut session = session.borrow_mut();
+            for (pl_id, pl_songs) in fetched_playlists {
+                session.playlist_tracks_cache.insert(pl_id, pl_songs);
+            }
             if token == session.token_artist {
+                let mut all_albums = session.artist_singles.clone();
+                all_albums.extend(session.artist_albums.iter().cloned());
+                let genres: Vec<slint::SharedString> =
+                    loop_core::models::collect_artist_genres(&all_albums, &songs)
+                        .into_iter()
+                        .take(8)
+                        .map(Into::into)
+                        .collect();
+                models.artist_genres.set_vec(genres);
+                models
+                    .artist_playlists
+                    .set_vec(playlist_items(&playlists, &session.images));
+                for pl in &playlists {
+                    request_playlist_cover(&mut session, pl);
+                }
                 session.artist_tracks = songs;
+                session.artist_playlists = playlists;
             }
         }
         UiEvent::Playlist { token, result } => {
@@ -1328,14 +1492,16 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
             artist,
             album,
             playlist,
+            genre,
             artists_cache,
             playlists_cache,
+            genres_cache,
         } => {
             finish_pending(ui, session);
             if token != session.borrow().token_home {
                 return;
             }
-            let (artist_spot, album_spot, playlist_spot) = {
+            let (artist_spot, album_spot, playlist_spot, genre_spot) = {
                 let mut session = session.borrow_mut();
                 session.home_loaded = true;
                 if let Some(mut artists) = artists_cache {
@@ -1353,6 +1519,11 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                         .set_vec(playlist_items(&playlists, &session.images));
                     session.playlists = playlists;
                 }
+                if let Some(mut genres) = genres_cache {
+                    genres.sort_by(|a, b| a.value.to_lowercase().cmp(&b.value.to_lowercase()));
+                    models.genres.set_vec(genre_items(&genres));
+                    session.genres = genres;
+                }
 
                 let artist_key = artist.as_ref().map(Artist::portrait_key).unwrap_or_default();
                 let album_key = album
@@ -1360,10 +1531,12 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                     .map(|a| a.cover_id().to_string())
                     .unwrap_or_default();
                 let playlist_key = playlist.as_ref().map(Playlist::image_key).unwrap_or_default();
+                let genre_key = genre.as_ref().map(Genre::image_key).unwrap_or_default();
 
                 session.home_artist_key = artist_key.clone();
                 session.home_album_key = album_key.clone();
                 session.home_playlist_key = playlist_key.clone();
+                session.home_genre_key = genre_key.clone();
 
                 let artist_spot = match &artist {
                     Some(a) => {
@@ -1465,11 +1638,86 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                     None => empty_home_spot("PLAYLIST", "Aucune playlist disponible"),
                 };
 
-                (artist_spot, album_spot, playlist_spot)
+                let genre_spot = match &genre {
+                    Some(g) => {
+                        let cover = session.images.get(&genre_key).cloned();
+                        let backdrop = if cover.is_some() {
+                            cached_backdrop(&mut session, &genre_key)
+                        } else {
+                            None
+                        };
+                        if cover.is_none() {
+                            request_genre_cover(&mut session, &g.value);
+                        }
+                        let (r, g_col, b) = covers::tint(&g.value);
+                        HomeSpot {
+                            id: g.value.clone().into(),
+                            kind: "GENRE".into(),
+                            title: g.value.clone().into(),
+                            subtitle: genre_meta(g).into(),
+                            meta: "".into(),
+                            mark: loop_core::models::artist_initials(&g.value).into(),
+                            has_cover: cover.is_some(),
+                            cover: cover.unwrap_or_default(),
+                            has_backdrop: backdrop.is_some(),
+                            backdrop: backdrop.unwrap_or_default(),
+                            tint: slint::Color::from_rgb_u8(r, g_col, b),
+                            available: true,
+                        }
+                    }
+                    None => empty_home_spot("GENRE", "Aucun genre disponible"),
+                };
+
+                (artist_spot, album_spot, playlist_spot, genre_spot)
             };
             ui.set_home_artist(artist_spot);
             ui.set_home_album(album_spot);
             ui.set_home_playlist(playlist_spot);
+            ui.set_home_genre(genre_spot);
+        }
+        UiEvent::Genres { token, result } => {
+            finish_pending(ui, session);
+            if token != session.borrow().token_genres {
+                return;
+            }
+            match result {
+                Ok(mut genres) => {
+                    genres.sort_by(|a, b| a.value.to_lowercase().cmp(&b.value.to_lowercase()));
+                    models.genres.set_vec(genre_items(&genres));
+                    session.borrow_mut().genres = genres;
+                }
+                Err(message) => ui.set_error(message.into()),
+            }
+        }
+        UiEvent::GenreDetail {
+            token,
+            name,
+            result,
+        } => {
+            finish_pending(ui, session);
+            if token != session.borrow().token_detail {
+                return;
+            }
+            match result {
+                Ok(songs) => {
+                    let copy = playback::genre_header(&name, &songs);
+                    let key = format!("genre-{}", name.to_lowercase());
+                    show_detail(
+                        ui,
+                        session,
+                        models,
+                        &copy,
+                        &key,
+                        songs,
+                        DetailOpen {
+                            positions: true,
+                            fetch_cover: false,
+                        },
+                    );
+                    request_genre_cover(&mut session.borrow_mut(), &name);
+                }
+                Err(message) => ui.set_error(message.into()),
+            }
         }
     }
 }
@@ -1507,6 +1755,7 @@ fn publish_header(ui: &AppWindow, copy: &playback::DetailCopy) {
     ui.set_detail_comment(copy.comment.clone().into());
     ui.set_detail_mark(loop_core::models::artist_initials(&copy.title).into());
     let section = match copy.kind.as_str() {
+        "GENRE" => 3,
         "PLAYLIST" => 2,
         "ARTISTE" => 1,
         _ => 0,
@@ -2070,6 +2319,7 @@ fn apply_cover(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
     if session.home_artist_key == ready.id
         || session.home_album_key == ready.id
         || session.home_playlist_key == ready.id
+        || session.home_genre_key == ready.id
     {
         let backdrop = session
             .backdrops
@@ -2094,11 +2344,19 @@ fn apply_cover(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
         }
         if session.home_playlist_key == ready.id {
             let mut spot = ui.get_home_playlist();
+            spot.cover = image.clone();
+            spot.has_cover = true;
+            spot.backdrop = backdrop.clone();
+            spot.has_backdrop = true;
+            ui.set_home_playlist(spot);
+        }
+        if session.home_genre_key == ready.id {
+            let mut spot = ui.get_home_genre();
             spot.cover = image;
             spot.has_cover = true;
             spot.backdrop = backdrop;
             spot.has_backdrop = true;
-            ui.set_home_playlist(spot);
+            ui.set_home_genre(spot);
         }
     }
 }
@@ -2126,7 +2384,12 @@ fn request_artist_image(session: &mut Session, artist: &Artist) {
 }
 
 fn paint(models: &Models, id: &str, image: &slint::Image) {
-    for model in [&models.albums, &models.search_albums] {
+    for model in [
+        &models.albums,
+        &models.search_albums,
+        &models.artist_singles,
+        &models.artist_albums,
+    ] {
         for row in 0..model.row_count() {
             if let Some(mut item) = model.row_data(row) {
                 if item.image_id.as_str() == id {
@@ -2148,12 +2411,14 @@ fn paint(models: &Models, id: &str, image: &slint::Image) {
             }
         }
     }
-    for row in 0..models.playlists.row_count() {
-        if let Some(mut item) = models.playlists.row_data(row) {
-            if item.image_id.as_str() == id {
-                item.cover = image.clone();
-                item.has_cover = true;
-                models.playlists.set_row_data(row, item);
+    for model in [&models.playlists, &models.artist_playlists] {
+        for row in 0..model.row_count() {
+            if let Some(mut item) = model.row_data(row) {
+                if item.image_id.as_str() == id {
+                    item.cover = image.clone();
+                    item.has_cover = true;
+                    model.set_row_data(row, item);
+                }
             }
         }
     }
@@ -2878,9 +3143,14 @@ mod tests {
     fn test_models() -> Models {
         Models {
             albums: Rc::new(VecModel::default()),
+            artist_singles: Rc::new(VecModel::default()),
+            artist_albums: Rc::new(VecModel::default()),
+            artist_playlists: Rc::new(VecModel::default()),
+            artist_genres: Rc::new(VecModel::default()),
             artists: Rc::new(VecModel::default()),
             tracks: Rc::new(VecModel::default()),
             playlists: Rc::new(VecModel::default()),
+            genres: Rc::new(VecModel::default()),
             search_albums: Rc::new(VecModel::default()),
             search_artists: Rc::new(VecModel::default()),
             search_tracks: Rc::new(VecModel::default()),
@@ -2906,6 +3176,8 @@ mod tests {
             comment: String::new(),
             starred: String::new(),
             record_labels: Vec::new(),
+            genres: Vec::new(),
+            release_types: Vec::new(),
         };
         models.albums.set_vec(vec![album_item(&album, &HashMap::new())]);
         assert!(!models.albums.row_data(0).unwrap().has_cover);
@@ -2967,7 +3239,7 @@ fn pick_random_index(len: usize) -> Option<usize> {
 }
 
 fn request_home(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
-    let (client, tx, token, cached_artists, cached_playlists) = {
+    let (client, tx, token, cached_artists, cached_playlists, cached_genres) = {
         let mut session = session.borrow_mut();
         let Some(client) = session.client.clone() else {
             return;
@@ -2987,6 +3259,11 @@ fn request_home(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
                 None
             } else {
                 Some(session.playlists.clone())
+            },
+            if session.genres.is_empty() {
+                None
+            } else {
+                Some(session.genres.clone())
             },
         )
     };
@@ -3028,13 +3305,142 @@ fn request_home(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
             },
         };
 
+        let (genre, genres_cache) = match cached_genres {
+            Some(list) => {
+                let non_empty: Vec<&Genre> = list.iter().filter(|g| g.song_count > 0).collect();
+                let picked = if non_empty.is_empty() {
+                    pick_random_index(list.len()).map(|i| list[i].clone())
+                } else {
+                    pick_random_index(non_empty.len()).map(|i| non_empty[i].clone())
+                };
+                (picked, None)
+            }
+            None => match client.genres() {
+                Ok(list) => {
+                    let non_empty: Vec<&Genre> = list.iter().filter(|g| g.song_count > 0).collect();
+                    let picked = if non_empty.is_empty() {
+                        pick_random_index(list.len()).map(|i| list[i].clone())
+                    } else {
+                        pick_random_index(non_empty.len()).map(|i| non_empty[i].clone())
+                    };
+                    (picked, Some(list))
+                }
+                Err(_) => (None, None),
+            },
+        };
+
         let _ = tx.send(UiEvent::Home {
             token,
             artist,
             album,
             playlist,
+            genre,
             artists_cache,
             playlists_cache,
+            genres_cache,
         });
     });
+}
+
+fn request_genres(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
+    let (client, tx, token) = {
+        let mut session = session.borrow_mut();
+        let Some(client) = session.client.clone() else {
+            return;
+        };
+        session.token_genres += 1;
+        session.pending += 1;
+        (client, session.tx.clone(), session.token_genres)
+    };
+    ui.set_busy(true);
+    thread::spawn(move || {
+        let result = client.genres().map_err(|err| err.to_string());
+        let _ = tx.send(UiEvent::Genres { token, result });
+    });
+}
+
+fn open_genre(ui: &AppWindow, session: &Rc<RefCell<Session>>, name: String) {
+    if name.trim().is_empty() {
+        return;
+    }
+    let (client, tx, token) = {
+        let mut session = session.borrow_mut();
+        let Some(client) = session.client.clone() else {
+            return;
+        };
+        if session.page != 5 {
+            session.back_page = session.page;
+        }
+        session.token_detail += 1;
+        session.pending += 1;
+        (client, session.tx.clone(), session.token_detail)
+    };
+    ui.set_busy(true);
+    ui.set_error("".into());
+    thread::spawn(move || {
+        let result = client
+            .all_songs_by_genre(&name)
+            .map_err(|err| err.to_string());
+        let _ = tx.send(UiEvent::GenreDetail {
+            token,
+            name,
+            result,
+        });
+    });
+}
+
+fn request_genre_cover(session: &mut Session, genre: &str) {
+    if genre.trim().is_empty() {
+        return;
+    }
+    let id = format!("genre-{}", genre.to_lowercase());
+    if session.images.contains_key(&id) || !session.asked.insert(id.clone()) {
+        return;
+    }
+    let Some(client) = session.client.clone() else {
+        session.asked.remove(&id);
+        return;
+    };
+    session
+        .cover_queue
+        .lock()
+        .expect("file des pochettes")
+        .push_back(CoverJob {
+            client,
+            id,
+            generation: session.cover_gen,
+            kind: CoverKind::GenreMosaic(genre.to_string()),
+        });
+    session.cover_cv.notify_one();
+}
+
+fn genre_meta(genre: &Genre) -> String {
+    let mut parts = Vec::new();
+    if genre.song_count > 0 {
+        parts.push(playback::track_count_label(genre.song_count));
+    }
+    if genre.album_count > 0 {
+        let label = if genre.album_count <= 1 {
+            format!("{} album", genre.album_count)
+        } else {
+            format!("{} albums", genre.album_count)
+        };
+        parts.push(label);
+    }
+    parts.join(" · ")
+}
+
+fn genre_items(genres: &[Genre]) -> Vec<GenreItem> {
+    genres
+        .iter()
+        .map(|g| {
+            let (r, gr, b) = covers::tint(&g.value);
+            GenreItem {
+                name: g.value.clone().into(),
+                meta: genre_meta(g).into(),
+                initials: loop_core::models::artist_initials(&g.value).into(),
+                tint: slint::Color::from_rgb_u8(r, gr, b),
+            }
+        })
+        .collect()
 }

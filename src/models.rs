@@ -21,6 +21,8 @@ pub struct Album {
     pub year: i32,
     #[serde(default)]
     pub genre: String,
+    #[serde(default, deserialize_with = "string_list")]
+    pub genres: Vec<String>,
     #[serde(default)]
     pub play_count: u64,
     #[serde(default)]
@@ -31,6 +33,8 @@ pub struct Album {
     pub starred: String,
     #[serde(default, deserialize_with = "string_list")]
     pub record_labels: Vec<String>,
+    #[serde(default, deserialize_with = "string_list")]
+    pub release_types: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -109,6 +113,8 @@ pub struct Track {
     #[serde(default)]
     pub artist: String,
     #[serde(default)]
+    pub artist_id: String,
+    #[serde(default)]
     pub album_id: String,
     #[serde(default)]
     pub cover_art: String,
@@ -124,6 +130,8 @@ pub struct Track {
     pub year: i32,
     #[serde(default)]
     pub genre: String,
+    #[serde(default, deserialize_with = "string_list")]
+    pub genres: Vec<String>,
     #[serde(default)]
     pub bit_rate: u32,
     #[serde(default)]
@@ -173,6 +181,23 @@ impl Playlist {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Genre {
+    #[serde(alias = "name")]
+    pub value: String,
+    #[serde(default)]
+    pub song_count: u32,
+    #[serde(default)]
+    pub album_count: u32,
+}
+
+impl Genre {
+    pub fn image_key(&self) -> String {
+        format!("genre-{}", self.value.to_lowercase())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlbumDetail {
     pub album: Album,
@@ -205,6 +230,30 @@ impl Album {
         } else {
             &self.cover_art
         }
+    }
+
+    pub fn is_single(&self) -> bool {
+        if !self.release_types.is_empty() {
+            return self
+                .release_types
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("single"));
+        }
+        self.song_count <= 1
+    }
+
+    pub fn all_genres(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        if !self.genre.trim().is_empty() {
+            out.push(self.genre.trim());
+        }
+        for g in &self.genres {
+            let g = g.trim();
+            if !g.is_empty() && !out.iter().any(|e| e.eq_ignore_ascii_case(g)) {
+                out.push(g);
+            }
+        }
+        out
     }
 }
 
@@ -250,6 +299,63 @@ impl Track {
             ""
         }
     }
+
+    pub fn all_genres(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        if !self.genre.trim().is_empty() {
+            out.push(self.genre.trim());
+        }
+        for g in &self.genres {
+            let g = g.trim();
+            if !g.is_empty() && !out.iter().any(|e| e.eq_ignore_ascii_case(g)) {
+                out.push(g);
+            }
+        }
+        out
+    }
+
+    pub fn matches_artist(&self, artist_id: &str, artist_name: &str) -> bool {
+        (!artist_id.is_empty() && self.artist_id == artist_id)
+            || (!artist_name.is_empty() && self.artist.eq_ignore_ascii_case(artist_name))
+            || (!artist_name.is_empty()
+                && self
+                    .artists
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(artist_name)))
+    }
+}
+
+pub fn collect_artist_genres(albums: &[Album], tracks: &[Track]) -> Vec<String> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut push = |raw: &str| {
+        let g = raw.trim();
+        if g.is_empty() {
+            return;
+        }
+        if let Some((_, count)) = counts
+            .iter_mut()
+            .find(|(existing, _)| existing.eq_ignore_ascii_case(g))
+        {
+            *count += 1;
+        } else {
+            counts.push((g.to_string(), 1));
+        }
+    };
+    for album in albums {
+        for g in album.all_genres() {
+            push(g);
+        }
+    }
+    for track in tracks {
+        for g in track.all_genres() {
+            push(g);
+        }
+    }
+    counts.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+    });
+    counts.into_iter().map(|(g, _)| g).collect()
 }
 
 #[cfg(test)]

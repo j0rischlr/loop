@@ -6,7 +6,8 @@ use crate::auth::{normalize_server_url, query_string, random_salt};
 use crate::covers;
 use crate::error::{french_network_error, Error};
 use crate::models::{
-    Album, AlbumDetail, Artist, ArtistDetail, ArtistInfo, Playlist, PlaylistDetail, SearchResult,
+    Album, AlbumDetail, Artist, ArtistDetail, ArtistInfo, Genre, Playlist, PlaylistDetail,
+    SearchResult, Track,
 };
 use crate::parse;
 
@@ -127,6 +128,66 @@ impl SubsonicClient {
     pub fn playlist(&self, id: &str) -> Result<PlaylistDetail, Error> {
         let value = self.get_json("getPlaylist", &[("id", id)])?;
         parse::playlist_detail_value(&value)
+    }
+
+    pub fn genres(&self) -> Result<Vec<Genre>, Error> {
+        let value = self.get_json("getGenres", &[])?;
+        parse::genres_value(&value)
+    }
+
+    pub fn songs_by_genre(&self, genre: &str, count: u32, offset: u32) -> Result<Vec<Track>, Error> {
+        let count = count.to_string();
+        let offset = offset.to_string();
+        let value = self.get_json(
+            "getSongsByGenre",
+            &[("genre", genre), ("count", &count), ("offset", &offset)],
+        )?;
+        parse::songs_by_genre_value(&value)
+    }
+
+    pub fn all_songs_by_genre(&self, genre: &str) -> Result<Vec<Track>, Error> {
+        let mut all = Vec::new();
+        let mut offset = 0u32;
+        let page = 500u32;
+        while offset < 2000 {
+            let batch = self.songs_by_genre(genre, page, offset)?;
+            let len = batch.len() as u32;
+            all.extend(batch);
+            if len < page {
+                break;
+            }
+            offset += page;
+        }
+        Ok(all)
+    }
+
+    pub fn genre_mosaic(&self, genre: &str) -> Result<Vec<u8>, Error> {
+        let songs = self.songs_by_genre(genre, 24, 0)?;
+        let mut tiles = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for song in &songs {
+            let cover_id = song.cover_id();
+            if cover_id.is_empty() || !seen.insert(cover_id.to_string()) {
+                continue;
+            }
+            if let Ok(image) =
+                covers::load_cached_or_fetch(cover_id, || self.cover(cover_id, 300))
+            {
+                tiles.push(image);
+            }
+            if tiles.len() == 4 {
+                break;
+            }
+        }
+        if tiles.is_empty() {
+            return Err(Error::message("Pochette indisponible."));
+        }
+        let image = if tiles.len() == 1 {
+            tiles.remove(0)
+        } else {
+            covers::mosaic(&tiles)
+        };
+        covers::encode_png(&image)
     }
 
     pub fn cover(&self, id: &str, size: u32) -> Result<Vec<u8>, Error> {

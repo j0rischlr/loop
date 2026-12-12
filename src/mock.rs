@@ -281,6 +281,45 @@ fn route(
             ok(json!({ "searchResult3": { "artist": artists, "album": albums, "song": songs } }))
         }
         "/rest/getPlaylists.view" => ok(json!({ "playlists": { "playlist": library.playlists } })),
+        "/rest/getGenres.view" => {
+            let mut counts: std::collections::BTreeMap<String, (u32, u32)> =
+                std::collections::BTreeMap::new();
+            for album in &library.albums {
+                if !album.genre.is_empty() {
+                    let entry = counts.entry(album.genre.clone()).or_insert((0, 0));
+                    entry.0 += album.song_count;
+                    entry.1 += 1;
+                }
+            }
+            let genres: Vec<Value> = counts
+                .into_iter()
+                .map(|(value, (song_count, album_count))| {
+                    json!({ "value": value, "songCount": song_count, "albumCount": album_count })
+                })
+                .collect();
+            ok(json!({ "genres": { "genre": genres } }))
+        }
+        "/rest/getSongsByGenre.view" => {
+            let genre = query.get("genre").map(String::as_str).unwrap_or("");
+            let offset = query
+                .get("offset")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(0);
+            let count = query
+                .get("count")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(500);
+            let songs: Vec<Track> = library
+                .tracks
+                .values()
+                .flatten()
+                .filter(|t| t.genre.eq_ignore_ascii_case(genre))
+                .skip(offset)
+                .take(count)
+                .cloned()
+                .collect();
+            ok(json!({ "songsByGenre": { "song": songs } }))
+        }
         "/rest/getPlaylist.view" => {
             let id = query.get("id").map(String::as_str).unwrap_or("");
             match library.playlists.iter().find(|playlist| playlist.id == id) {
@@ -577,6 +616,7 @@ fn demo_library() -> Library {
                     title: (*title).to_string(),
                     album: spec.1.to_string(),
                     artist: spec.3.to_string(),
+                    artist_id: spec.2.to_string(),
                     album_id: spec.0.to_string(),
                     cover_art: spec.0.to_string(),
                     track: (track_index + 1) as u32,
@@ -585,6 +625,7 @@ fn demo_library() -> Library {
                     content_type: "audio/mpeg".into(),
                     year: spec.4,
                     genre: spec.5.into(),
+                    genres: Vec::new(),
                     bit_rate: 320,
                     play_count: (track_index as u64 + 1) * 2,
                     starred: String::new(),
@@ -609,6 +650,8 @@ fn demo_library() -> Library {
             comment: String::new(),
             starred: String::new(),
             record_labels: Vec::new(),
+            genres: Vec::new(),
+            release_types: Vec::new(),
         });
         tracks.insert(spec.0.to_string(), songs);
     }
@@ -792,6 +835,10 @@ mod tests {
         assert!(cover.starts_with(b"\x89PNG"));
         let random = client.random_albums(1).unwrap();
         assert_eq!(random.len(), 1);
+        let genres = client.genres().unwrap();
+        assert!(!genres.is_empty());
+        let genre_songs = client.songs_by_genre(&genres[0].value, 50, 0).unwrap();
+        assert!(!genre_songs.is_empty());
         let clara = artists
             .iter()
             .find(|artist| artist.name == "Clara Lune")
