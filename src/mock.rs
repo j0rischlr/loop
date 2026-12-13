@@ -320,6 +320,29 @@ fn route(
                 .collect();
             ok(json!({ "songsByGenre": { "song": songs } }))
         }
+        "/rest/getStarred2.view" => {
+            let artists: Vec<Artist> = library
+                .artists
+                .iter()
+                .filter(|a| !a.starred.is_empty())
+                .cloned()
+                .collect();
+            let albums: Vec<Album> = library
+                .albums
+                .iter()
+                .filter(|a| !a.starred.is_empty())
+                .cloned()
+                .collect();
+            let songs: Vec<Track> = library
+                .tracks
+                .values()
+                .flatten()
+                .filter(|t| !t.starred.is_empty())
+                .cloned()
+                .collect();
+            ok(json!({ "starred2": { "artist": artists, "album": albums, "song": songs } }))
+        }
+        "/rest/star.view" | "/rest/unstar.view" => ok(json!({})),
         "/rest/getPlaylist.view" => {
             let id = query.get("id").map(String::as_str).unwrap_or("");
             match library.playlists.iter().find(|playlist| playlist.id == id) {
@@ -726,6 +749,7 @@ fn artist(id: &str, name: &str, albums: u32, songs: u32) -> Artist {
         cover_art: id.into(),
         song_count: Some(songs),
         play_count: Some(0),
+        starred: String::new(),
     }
 }
 
@@ -839,6 +863,12 @@ mod tests {
         assert!(!genres.is_empty());
         let genre_songs = client.songs_by_genre(&genres[0].value, 50, 0).unwrap();
         assert!(!genre_songs.is_empty());
+        let starred = client.starred().unwrap();
+        assert!(!starred.albums.is_empty());
+        assert!(!starred.songs.is_empty());
+        client.star_album(&albums[0].id, true).unwrap();
+        client.star_artist(&artists[0].id, true).unwrap();
+        client.star_song(&genre_songs[0].id, true).unwrap();
         let clara = artists
             .iter()
             .find(|artist| artist.name == "Clara Lune")

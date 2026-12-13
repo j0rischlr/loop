@@ -51,6 +51,8 @@ pub struct Artist {
     pub song_count: Option<u32>,
     #[serde(default)]
     pub play_count: Option<u64>,
+    #[serde(default)]
+    pub starred: String,
 }
 
 /// Réponse de `getArtistInfo2`. Seules les URL d'image sont utilisées.
@@ -218,6 +220,13 @@ pub struct PlaylistDetail {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchResult {
+    pub artists: Vec<Artist>,
+    pub albums: Vec<Album>,
+    pub songs: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StarredResult {
     pub artists: Vec<Artist>,
     pub albums: Vec<Album>,
     pub songs: Vec<Track>,

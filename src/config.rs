@@ -32,6 +32,9 @@ pub struct Config {
     /// Si vrai, la couleur d'accentuation suit la pochette du morceau en cours.
     #[serde(default)]
     pub dynamic_accent: bool,
+    /// Identifiants des playlists mises en favoris (stockage local).
+    #[serde(default)]
+    pub starred_playlists: Vec<String>,
 }
 
 fn default_volume() -> f32 {
@@ -156,6 +159,7 @@ impl Default for Config {
             theme: default_theme(),
             accent: default_accent(),
             dynamic_accent: false,
+            starred_playlists: Vec::new(),
         }
     }
 }
@@ -269,6 +273,7 @@ mod tests {
             theme: "light".into(),
             accent: "emerald".into(),
             dynamic_accent: true,
+            starred_playlists: vec!["pl-1".into()],
         };
         save_config_file(&path, &config).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;

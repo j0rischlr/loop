@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::error::{french_api_error, Error};
 use crate::models::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistInfo, Genre, Playlist, PlaylistDetail,
-    SearchResult, Track,
+    SearchResult, StarredResult, Track,
 };
 
 pub fn envelope(body: &str) -> Result<Value, Error> {
@@ -114,6 +114,15 @@ pub fn genres_value(inner: &Value) -> Result<Vec<Genre>, Error> {
 
 pub fn songs_by_genre_value(inner: &Value) -> Result<Vec<Track>, Error> {
     one_or_many(inner.pointer("/songsByGenre/song"))
+}
+
+pub fn starred_value(inner: &Value) -> Result<StarredResult, Error> {
+    let root = inner.get("starred2");
+    Ok(StarredResult {
+        artists: one_or_many(root.and_then(|v| v.get("artist")))?,
+        albums: one_or_many(root.and_then(|v| v.get("album")))?,
+        songs: one_or_many(root.and_then(|v| v.get("song")))?,
+    })
 }
 
 pub fn playlist_detail(body: &str) -> Result<PlaylistDetail, Error> {

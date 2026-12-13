@@ -33,6 +33,7 @@ export struct AlbumItem {
     cover: image,
     has-cover: bool,
     tint: color,
+    starred: bool,
 }
 
 export struct TrackItem {
@@ -66,6 +67,7 @@ export struct ArtistItem {
     albums: string,
     tracks: string,
     plays: string,
+    starred: bool,
 }
 
 export struct PlaylistItem {
@@ -80,6 +82,7 @@ export struct PlaylistItem {
     tint: color,
     duration: string,
     tracks: string,
+    starred: bool,
 }
 
 export struct HomeSpot {
@@ -102,6 +105,7 @@ export struct GenreItem {
     meta: string,
     initials: string,
     tint: color,
+    starred: bool,
 }
 
 component GenreCard inherits Rectangle {
@@ -214,6 +218,7 @@ component NavButton inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     callback clicked();
+    callback toggle-star();
     height: 42px;
     border-radius: 12px;
     background: root.active ? Theme.accent-soft : (nav.has-hover ? Theme.bg-surface-hover : transparent);
@@ -267,6 +272,31 @@ component HeroButton inherits Rectangle {
             vertical-alignment: center;
         }
     }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component StarButton inherits Rectangle {
+    in property <bool> starred: false;
+    in property <length> size: 32px;
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: area.has-hover ? Theme.bg-surface-hover : transparent;
+    animate background { duration: 120ms; easing: ease; }
+
+    Text {
+        text: root.starred ? "♥" : "♡";
+        color: root.starred ? Theme.accent : Theme.text-muted;
+        font-size: root.size * 0.56;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
     area := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -808,6 +838,7 @@ component AlbumCard inherits Rectangle {
     in property <bool> bare: false;
     callback open();
     callback play();
+    callback toggle-star();
 
     border-radius: root.bare ? 0px : 16px;
     background: root.bare ? transparent : (area.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
@@ -891,17 +922,46 @@ component AlbumCard inherits Rectangle {
             clicked => { root.play(); }
         }
     }
+
+    Rectangle {
+        property <length> pad: root.bare ? 6px : 14px;
+        x: parent.width - self.width - pad;
+        y: pad;
+        width: 28px;
+        height: 28px;
+        border-radius: 14px;
+        background: Theme.light ? #ffffffcc : #0c0e13aa;
+        opacity: (root.album.starred || area.has-hover || star-btn.has-hover) ? 1 : 0;
+        animate opacity { duration: 140ms; easing: ease; }
+        Text {
+            text: root.album.starred ? "♥" : "♡";
+            color: root.album.starred ? Theme.accent : (Theme.light ? #141824 : #ffffff);
+            font-size: 15px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        star-btn := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggle-star(); }
+        }
+    }
 }
 
 component TrackRow inherits Rectangle {
     in property <TrackItem> track;
     in property <bool> active;
     callback clicked();
+    callback toggle-star();
 
     height: 48px;
     border-radius: 10px;
     background: root.active ? Theme.accent-soft : (area.has-hover ? Theme.bg-surface-hover : transparent);
     animate background { duration: 120ms; easing: ease; }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 
     HorizontalLayout {
         padding-left: 10px;
@@ -913,6 +973,11 @@ component TrackRow inherits Rectangle {
             height: 18px;
             border-radius: 2px;
             background: root.active ? Theme.accent : transparent;
+        }
+        StarButton {
+            starred: root.track.starred;
+            size: 28px;
+            clicked => { root.toggle-star(); }
         }
         Text {
             text: root.track.number;
@@ -927,7 +992,7 @@ component TrackRow inherits Rectangle {
             horizontal-stretch: 1;
             Text {
                 text: root.track.title;
-                color: root.active ? Theme.text-primary : #e6e9f2;
+                color: Theme.text-primary;
                 font-size: 14px;
                 font-weight: 600;
                 overflow: elide;
@@ -947,10 +1012,6 @@ component TrackRow inherits Rectangle {
             horizontal-alignment: right;
             vertical-alignment: center;
         }
-    }
-    area := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -1091,17 +1152,28 @@ component DetailTrack inherits Rectangle {
     in property <bool> active;
     in property <bool> narrow;
     callback clicked();
+    callback toggle-star();
 
     height: root.track.tech == "" ? 56px : 68px;
     border-radius: 10px;
     background: root.active ? Theme.accent-soft : (area.has-hover ? Theme.bg-surface-hover : transparent);
     animate background { duration: 120ms; easing: ease; }
 
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 12px;
         spacing: 10px;
         cross-axis-alignment: center;
+        StarButton {
+            starred: root.track.starred;
+            size: 28px;
+            clicked => { root.toggle-star(); }
+        }
         Text {
             text: root.track.number;
             width: 28px;
@@ -1188,11 +1260,6 @@ component DetailTrack inherits Rectangle {
             horizontal-alignment: right;
             vertical-alignment: center;
         }
-    }
-
-    area := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -1480,6 +1547,14 @@ export component AppWindow inherits Window {
     in-out property <[TrackItem]> tracks: [];
     in-out property <[PlaylistItem]> playlists: [];
     in-out property <[GenreItem]> genres: [];
+    in-out property <[AlbumItem]> fav-singles: [];
+    in-out property <[AlbumItem]> fav-albums: [];
+    in-out property <[ArtistItem]> fav-artists: [];
+    in-out property <[PlaylistItem]> fav-playlists: [];
+    in-out property <[TrackItem]> fav-tracks: [];
+    in-out property <bool> detail-starred: false;
+    in-out property <bool> detail-can-star: false;
+    in-out property <bool> now-starred: false;
     in-out property <[AlbumItem]> search-albums: [];
     in-out property <[ArtistItem]> search-artists: [];
     in-out property <[TrackItem]> search-tracks: [];
@@ -1552,6 +1627,13 @@ export component AppWindow inherits Window {
     callback open-artist(string);
     callback open-playlist(string);
     callback open-genre(string);
+    callback toggle-star-album(string);
+    callback toggle-star-artist(string);
+    callback toggle-star-playlist(string);
+    callback toggle-star-track(string);
+    callback toggle-star-detail();
+    callback toggle-star-now();
+    callback play-fav-track(int);
     callback play-tracks(int);
     callback detail-column(int);
     callback play-album(string);
@@ -1876,6 +1958,7 @@ export component AppWindow inherits Window {
                         NavButton { label: root.compact ? "Ar" : "Artistes"; active: root.page == 1 || root.page == 6 || (root.page == 5 && root.nav-section == 1); clicked => { root.navigate(1); } }
                         NavButton { label: root.compact ? "P" : "Playlists"; active: root.page == 2 || (root.page == 5 && root.nav-section == 2); clicked => { root.navigate(2); } }
                         NavButton { label: root.compact ? "G" : "Genres"; active: root.page == 9 || (root.page == 5 && root.nav-section == 3); clicked => { root.navigate(9); } }
+                        NavButton { label: root.compact ? "F" : "Favoris"; active: root.page == 10; clicked => { root.navigate(10); } }
                         Rectangle { vertical-stretch: 1; }
                         NavButton { label: root.compact ? "Pa" : "Paramètres"; active: root.page == 8; clicked => { root.navigate(8); } }
                         if !root.compact: HorizontalLayout {
@@ -2344,6 +2427,190 @@ export component AppWindow inherits Window {
                             }
                         }
 
+                        if root.page == 10: fav-page := Flickable {
+                            width: 100%;
+                            height: 100%;
+                            property <length> cell-w: 176px;
+                            property <length> cell-h: 242px;
+                            property <int> columns: max(2, floor((self.width - 48px) / cell-w));
+                            property <length> singles-h: root.fav-singles.length > 0
+                                ? 44px + ceil(root.fav-singles.length * 1.0 / max(columns, 1)) * cell-h
+                                : 0px;
+                            property <length> albums-h: root.fav-albums.length > 0
+                                ? 44px + ceil(root.fav-albums.length * 1.0 / max(columns, 1)) * cell-h
+                                : 0px;
+                            property <length> artists-h: root.fav-artists.length > 0
+                                ? 44px + ceil(root.fav-artists.length * 1.0 / max(columns, 1)) * cell-h
+                                : 0px;
+                            property <length> playlists-h: root.fav-playlists.length > 0
+                                ? 44px + ceil(root.fav-playlists.length * 1.0 / max(columns, 1)) * cell-h
+                                : 0px;
+                            property <length> tracks-h: root.fav-tracks.length > 0
+                                ? 44px + root.fav-tracks.length * 48px
+                                : 0px;
+                            content-height: singles-h + albums-h + artists-h + playlists-h + tracks-h + 48px;
+                            content-width: self.width;
+
+                            if root.fav-singles.length == 0 && root.fav-albums.length == 0 && root.fav-artists.length == 0 && root.fav-playlists.length == 0 && root.fav-tracks.length == 0: Text {
+                                x: 28px;
+                                y: 20px;
+                                text: "Aucun favori pour le moment. Cliquez sur l'étoile d'un titre, album, artiste ou playlist pour l'ajouter.";
+                                color: Theme.text-muted;
+                            }
+
+                            if root.fav-singles.length > 0: Rectangle {
+                                x: 0px;
+                                y: 8px;
+                                width: parent.width;
+                                height: singles-h;
+                                HorizontalLayout {
+                                    x: 28px;
+                                    y: 4px;
+                                    height: 28px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Text { text: "Singles"; color: Theme.text-primary; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                                    Rectangle {
+                                        y: 3px; width: 26px; height: 22px; border-radius: 6px; background: Theme.bg-surface-hover;
+                                        Text { text: root.fav-singles.length; color: Theme.text-primary; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                                    }
+                                }
+                                for album[i] in root.fav-singles: AlbumCard {
+                                    x: 24px + mod(i, fav-page.columns) * fav-page.cell-w;
+                                    y: 40px + floor(i * 1.0 / max(fav-page.columns, 1)) * fav-page.cell-h;
+                                    width: 164px;
+                                    height: 220px;
+                                    album: album;
+                                    open => { root.open-album(album.id); }
+                                    play => { root.play-album(album.id); }
+                                    toggle-star => { root.toggle-star-album(album.id); }
+                                }
+                            }
+
+                            if root.fav-albums.length > 0: Rectangle {
+                                x: 0px;
+                                y: 8px + singles-h;
+                                width: parent.width;
+                                height: albums-h;
+                                HorizontalLayout {
+                                    x: 28px;
+                                    y: 4px;
+                                    height: 28px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Text { text: "Albums"; color: Theme.text-primary; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                                    Rectangle {
+                                        y: 3px; width: 26px; height: 22px; border-radius: 6px; background: Theme.bg-surface-hover;
+                                        Text { text: root.fav-albums.length; color: Theme.text-primary; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                                    }
+                                }
+                                for album[i] in root.fav-albums: AlbumCard {
+                                    x: 24px + mod(i, fav-page.columns) * fav-page.cell-w;
+                                    y: 40px + floor(i * 1.0 / max(fav-page.columns, 1)) * fav-page.cell-h;
+                                    width: 164px;
+                                    height: 220px;
+                                    album: album;
+                                    open => { root.open-album(album.id); }
+                                    play => { root.play-album(album.id); }
+                                    toggle-star => { root.toggle-star-album(album.id); }
+                                }
+                            }
+
+                            if root.fav-artists.length > 0: Rectangle {
+                                x: 0px;
+                                y: 8px + singles-h + albums-h;
+                                width: parent.width;
+                                height: artists-h;
+                                HorizontalLayout {
+                                    x: 28px;
+                                    y: 4px;
+                                    height: 28px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Text { text: "Artistes"; color: Theme.text-primary; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                                    Rectangle {
+                                        y: 3px; width: 26px; height: 22px; border-radius: 6px; background: Theme.bg-surface-hover;
+                                        Text { text: root.fav-artists.length; color: Theme.text-primary; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                                    }
+                                }
+                                for artist[i] in root.fav-artists: JacketCard {
+                                    x: 24px + mod(i, fav-page.columns) * fav-page.cell-w;
+                                    y: 40px + floor(i * 1.0 / max(fav-page.columns, 1)) * fav-page.cell-h;
+                                    width: 164px;
+                                    height: 220px;
+                                    name: artist.name;
+                                    meta: artist.meta;
+                                    cover: artist.cover;
+                                    has-cover: artist.has-cover;
+                                    tint: artist.tint;
+                                    mark: artist.initials;
+                                    open => { root.open-artist(artist.id); }
+                                }
+                            }
+
+                            if root.fav-playlists.length > 0: Rectangle {
+                                x: 0px;
+                                y: 8px + singles-h + albums-h + artists-h;
+                                width: parent.width;
+                                height: playlists-h;
+                                HorizontalLayout {
+                                    x: 28px;
+                                    y: 4px;
+                                    height: 28px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Text { text: "Playlists"; color: Theme.text-primary; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                                    Rectangle {
+                                        y: 3px; width: 26px; height: 22px; border-radius: 6px; background: Theme.bg-surface-hover;
+                                        Text { text: root.fav-playlists.length; color: Theme.text-primary; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                                    }
+                                }
+                                for playlist[i] in root.fav-playlists: JacketCard {
+                                    x: 24px + mod(i, fav-page.columns) * fav-page.cell-w;
+                                    y: 40px + floor(i * 1.0 / max(fav-page.columns, 1)) * fav-page.cell-h;
+                                    width: 164px;
+                                    height: 220px;
+                                    name: playlist.name;
+                                    meta: playlist.meta;
+                                    cover: playlist.cover;
+                                    has-cover: playlist.has-cover;
+                                    tint: playlist.tint;
+                                    mark: playlist.initials;
+                                    open => { root.open-playlist(playlist.id); }
+                                }
+                            }
+
+                            if root.fav-tracks.length > 0: Rectangle {
+                                x: 0px;
+                                y: 8px + singles-h + albums-h + artists-h + playlists-h;
+                                width: parent.width;
+                                height: tracks-h;
+                                HorizontalLayout {
+                                    x: 28px;
+                                    y: 4px;
+                                    height: 28px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Text { text: "Titres"; color: Theme.text-primary; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+                                    Rectangle {
+                                        y: 3px; width: 26px; height: 22px; border-radius: 6px; background: Theme.bg-surface-hover;
+                                        Text { text: root.fav-tracks.length; color: Theme.text-primary; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                                    }
+                                }
+                                VerticalLayout {
+                                    x: 16px;
+                                    y: 40px;
+                                    width: parent.width - 32px;
+                                    for track[i] in root.fav-tracks: TrackRow {
+                                        track: track;
+                                        active: track.id == root.current-id;
+                                        clicked => { root.play-fav-track(i); }
+                                        toggle-star => { root.toggle-star-track(track.id); }
+                                    }
+                                }
+                            }
+                        }
+
                         if root.page == 9: Flickable {
                             width: 100%;
                             height: 100%;
@@ -2396,6 +2663,7 @@ export component AppWindow inherits Window {
                                 album: album;
                                 open => { root.open-album(album.id); }
                                 play => { root.play-album(album.id); }
+                                toggle-star => { root.toggle-star-album(album.id); }
                             }
 
                             if root.has-more: Chip {
@@ -2536,6 +2804,7 @@ export component AppWindow inherits Window {
                                             ActionPill { label: "Aléatoire"; icon: artist-hero.icon-shuffle; clicked => { root.play-tracks(-1); } }
                                             ActionPill { label: "Lire ensuite"; icon: artist-hero.icon-next; clicked => { root.play-tracks(-2); } }
                                             ActionPill { label: "Ajouter à la file"; icon: artist-hero.icon-add; clicked => { root.play-tracks(-3); } }
+                                            StarButton { starred: root.detail-starred; size: 36px; clicked => { root.toggle-star-detail(); } }
                                         }
                                     }
                                 }
@@ -2590,6 +2859,7 @@ export component AppWindow inherits Window {
                                     album: album;
                                     open => { root.open-album(album.id); }
                                     play => { root.play-album(album.id); }
+                                    toggle-star => { root.toggle-star-album(album.id); }
                                 }
                             }
 
@@ -2635,6 +2905,7 @@ export component AppWindow inherits Window {
                                     album: album;
                                     open => { root.open-album(album.id); }
                                     play => { root.play-album(album.id); }
+                                    toggle-star => { root.toggle-star-album(album.id); }
                                 }
                             }
 
@@ -3018,6 +3289,7 @@ export component AppWindow inherits Window {
                                         ActionPill { label: "Aléatoire"; icon: sheet.icon-shuffle; clicked => { root.play-tracks(-1); } }
                                         ActionPill { label: "Lire ensuite"; icon: sheet.icon-next; clicked => { root.play-tracks(-2); } }
                                         ActionPill { label: "Ajouter à la file"; icon: sheet.icon-add; clicked => { root.play-tracks(-3); } }
+                                        if root.detail-can-star: StarButton { starred: root.detail-starred; size: 36px; clicked => { root.toggle-star-detail(); } }
                                     }
                                     if root.compact: VerticalLayout {
                                         spacing: 8px;
@@ -3104,6 +3376,7 @@ export component AppWindow inherits Window {
                                     narrow: root.compact;
                                     active: track.id == root.current-id;
                                     clicked => { root.play-track(i); }
+                                    toggle-star => { root.toggle-star-track(track.id); }
                                 }
                             }
                         }
@@ -3575,6 +3848,11 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 alignment: space-between;
                                 cross-axis-alignment: center;
+                                if root.current-id != "": StarButton {
+                                    starred: root.now-starred;
+                                    size: 36px;
+                                    clicked => { root.toggle-star-now(); }
+                                }
                                 PlayerIcon {
                                     slot: 40px;
                                     icon: player.icon-queue;

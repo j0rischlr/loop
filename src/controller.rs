@@ -18,7 +18,7 @@ use loop_core::audio::{Player, Snapshot};
 use loop_core::config::{self, Config};
 use loop_core::covers::{self};
 use loop_core::keystore;
-use loop_core::models::{Album, Artist, Genre, Playlist, Track};
+use loop_core::models::{Album, Artist, Genre, Playlist, StarredResult, Track};
 use loop_core::playback::{self, PrevAction, RepeatMode};
 use loop_core::SubsonicClient;
 use slint::{ComponentHandle, Model, VecModel};
@@ -95,6 +95,10 @@ enum UiEvent {
         name: String,
         result: Result<Vec<Track>, String>,
     },
+    Favorites {
+        token: u64,
+        result: Result<StarredResult, String>,
+    },
 }
 
 enum CoverKind {
@@ -141,6 +145,13 @@ struct Session {
     artist_playlists: Vec<Playlist>,
     artist_tracks: Vec<Track>,
     playlist_tracks_cache: HashMap<String, Vec<Track>>,
+    fav_tracks: Vec<Track>,
+    starred_albums: HashSet<String>,
+    starred_artists: HashSet<String>,
+    starred_tracks: HashSet<String>,
+    starred_playlists: HashSet<String>,
+    detail_kind_key: String,
+    detail_entity_id: String,
     detail_tracks: Vec<Track>,
     detail_source: Vec<Track>,
     detail_sort: playback::DetailSort,
@@ -159,6 +170,7 @@ struct Session {
     token_artists: u64,
     token_playlists: u64,
     token_genres: u64,
+    token_favorites: u64,
     token_detail: u64,
     token_artist: u64,
     token_playlist: u64,
@@ -204,6 +216,11 @@ struct Models {
     tracks: Rc<VecModel<TrackItem>>,
     playlists: Rc<VecModel<PlaylistItem>>,
     genres: Rc<VecModel<GenreItem>>,
+    fav_singles: Rc<VecModel<AlbumItem>>,
+    fav_albums: Rc<VecModel<AlbumItem>>,
+    fav_artists: Rc<VecModel<ArtistItem>>,
+    fav_playlists: Rc<VecModel<PlaylistItem>>,
+    fav_tracks: Rc<VecModel<TrackItem>>,
     search_albums: Rc<VecModel<AlbumItem>>,
     search_artists: Rc<VecModel<ArtistItem>>,
     search_tracks: Rc<VecModel<TrackItem>>,
@@ -287,6 +304,13 @@ fn launch() -> Result<(), String> {
         artist_playlists: Vec::new(),
         artist_tracks: Vec::new(),
         playlist_tracks_cache: HashMap::new(),
+        fav_tracks: Vec::new(),
+        starred_albums: HashSet::new(),
+        starred_artists: HashSet::new(),
+        starred_tracks: HashSet::new(),
+        starred_playlists: config.starred_playlists.iter().cloned().collect(),
+        detail_kind_key: String::new(),
+        detail_entity_id: String::new(),
         detail_tracks: Vec::new(),
         detail_source: Vec::new(),
         detail_sort: playback::DetailSort::default(),
@@ -305,6 +329,7 @@ fn launch() -> Result<(), String> {
         token_artists: 0,
         token_playlists: 0,
         token_genres: 0,
+        token_favorites: 0,
         token_detail: 0,
         token_artist: 0,
         token_playlist: 0,
@@ -350,6 +375,11 @@ fn launch() -> Result<(), String> {
         tracks: Rc::new(VecModel::from(Vec::new())),
         playlists: Rc::new(VecModel::from(Vec::new())),
         genres: Rc::new(VecModel::from(Vec::new())),
+        fav_singles: Rc::new(VecModel::from(Vec::new())),
+        fav_albums: Rc::new(VecModel::from(Vec::new())),
+        fav_artists: Rc::new(VecModel::from(Vec::new())),
+        fav_playlists: Rc::new(VecModel::from(Vec::new())),
+        fav_tracks: Rc::new(VecModel::from(Vec::new())),
         search_albums: Rc::new(VecModel::from(Vec::new())),
         search_artists: Rc::new(VecModel::from(Vec::new())),
         search_tracks: Rc::new(VecModel::from(Vec::new())),
@@ -364,6 +394,11 @@ fn launch() -> Result<(), String> {
     ui.set_tracks(models.tracks.clone().into());
     ui.set_playlists(models.playlists.clone().into());
     ui.set_genres(models.genres.clone().into());
+    ui.set_fav_singles(models.fav_singles.clone().into());
+    ui.set_fav_albums(models.fav_albums.clone().into());
+    ui.set_fav_artists(models.fav_artists.clone().into());
+    ui.set_fav_playlists(models.fav_playlists.clone().into());
+    ui.set_fav_tracks(models.fav_tracks.clone().into());
     ui.set_search_albums(models.search_albums.clone().into());
     ui.set_search_artists(models.search_artists.clone().into());
     ui.set_search_tracks(models.search_tracks.clone().into());
@@ -590,6 +625,72 @@ fn wire(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Rc<Models>) {
     let session_genre = session.clone();
     ui.on_open_genre(move |name| open_genre(&ui_genre, &session_genre, name.to_string()));
 
+    let ui_sa = ui.clone_strong();
+    let session_sa = session.clone();
+    let models_sa = models.clone();
+    ui.on_toggle_star_album(move |id| {
+        toggle_star_album(&ui_sa, &session_sa, &models_sa, id.to_string());
+    });
+
+    let ui_sar = ui.clone_strong();
+    let session_sar = session.clone();
+    let models_sar = models.clone();
+    ui.on_toggle_star_artist(move |id| {
+        toggle_star_artist(&ui_sar, &session_sar, &models_sar, id.to_string());
+    });
+
+    let ui_sp = ui.clone_strong();
+    let session_sp = session.clone();
+    let models_sp = models.clone();
+    ui.on_toggle_star_playlist(move |id| {
+        toggle_star_playlist(&ui_sp, &session_sp, &models_sp, id.to_string());
+    });
+
+    let ui_st = ui.clone_strong();
+    let session_st = session.clone();
+    let models_st = models.clone();
+    ui.on_toggle_star_track(move |id| {
+        toggle_star_track(&ui_st, &session_st, &models_st, id.to_string());
+    });
+
+    let ui_sd = ui.clone_strong();
+    let session_sd = session.clone();
+    let models_sd = models.clone();
+    ui.on_toggle_star_detail(move || {
+        let (kind, id) = {
+            let s = session_sd.borrow();
+            (s.detail_kind_key.clone(), s.detail_entity_id.clone())
+        };
+        match kind.as_str() {
+            "album" => toggle_star_album(&ui_sd, &session_sd, &models_sd, id),
+            "artist" => toggle_star_artist(&ui_sd, &session_sd, &models_sd, id),
+            "playlist" => toggle_star_playlist(&ui_sd, &session_sd, &models_sd, id),
+            _ => {}
+        }
+    });
+
+    let ui_sn = ui.clone_strong();
+    let session_sn = session.clone();
+    let models_sn = models.clone();
+    ui.on_toggle_star_now(move || {
+        let id = session_sn.borrow().current.as_ref().map(|t| t.id.clone());
+        if let Some(id) = id {
+            toggle_star_track(&ui_sn, &session_sn, &models_sn, id);
+        }
+    });
+
+    let ui_pf = ui.clone_strong();
+    let session_pf = session.clone();
+    let models_pf = models.clone();
+    ui.on_play_fav_track(move |index| {
+        let tracks = session_pf.borrow().fav_tracks.clone();
+        if let Ok(idx) = usize::try_from(index) {
+            if idx < tracks.len() {
+                start_queue(&ui_pf, &session_pf, &models_pf, tracks, idx, None);
+            }
+        }
+    });
+
     let ui_tracks = ui.clone_strong();
     let session_tracks = session.clone();
     let models_tracks = models.clone();
@@ -805,6 +906,12 @@ fn begin_login(
     let theme = config::theme_label(session.borrow().light_mode);
     let accent = session.borrow().accent_id.clone();
     let dynamic_accent = session.borrow().dynamic_accent;
+    let starred_playlists: Vec<String> = session
+        .borrow()
+        .starred_playlists
+        .iter()
+        .cloned()
+        .collect();
     thread::spawn(
         move || match SubsonicClient::connect(&url, &user, &password, insecure) {
             Ok(client) => {
@@ -821,6 +928,7 @@ fn begin_login(
                     theme,
                     accent,
                     dynamic_accent,
+                    starred_playlists,
                 };
                 let _ = config::save_config(&saved);
                 let _ = tx.send(UiEvent::LoginOk { client, note });
@@ -979,6 +1087,10 @@ fn navigate(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, pag
             if session.borrow().genres.is_empty() {
                 request_genres(ui, session);
             }
+        }
+        10 => {
+            ui.set_page_title("Favoris".into());
+            request_favorites(ui, session);
         }
         _ => {}
     }
@@ -1262,6 +1374,13 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
             match result {
                 Ok(detail) => {
                     let copy = playback::album_header(&detail.album);
+                    {
+                        let mut s = session.borrow_mut();
+                        s.detail_kind_key = "album".into();
+                        s.detail_entity_id = detail.album.id.clone();
+                    }
+                    ui.set_detail_can_star(true);
+                    ui.set_detail_starred(!detail.album.starred.is_empty());
                     show_detail(
                         ui,
                         session,
@@ -1335,9 +1454,16 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                     models.artist_playlists.set_vec(Vec::new());
                     models.artist_genres.set_vec(genres);
 
+                    ui.set_detail_can_star(true);
+                    ui.set_detail_starred(!detail.artist.starred.is_empty());
                     {
                         let mut session = session.borrow_mut();
                         session.artist_name = detail.artist.name.clone();
+                        session.detail_kind_key = "artist".into();
+                        session.detail_entity_id = detail.artist.id.clone();
+                        if !detail.artist.starred.is_empty() {
+                            session.starred_artists.insert(detail.artist.id.clone());
+                        }
                         session.artist_singles = singles;
                         session.artist_albums = albums;
                         session.artist_playlists.clear();
@@ -1441,6 +1567,13 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
             match result {
                 Ok(detail) => {
                     let copy = playback::playlist_header(&detail.playlist);
+                    {
+                        let mut s = session.borrow_mut();
+                        s.detail_kind_key = "playlist".into();
+                        s.detail_entity_id = detail.playlist.id.clone();
+                    }
+                    ui.set_detail_can_star(true);
+                    ui.set_detail_starred(session.borrow().starred_playlists.contains(&detail.playlist.id));
                     let cover = detail.playlist.image_key();
                     let fetch = !detail.playlist.cover_art.is_empty();
                     let playlist = detail.playlist.clone();
@@ -1721,6 +1854,13 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
             match result {
                 Ok(songs) => {
                     let copy = playback::genre_header(&name, &songs);
+                    {
+                        let mut s = session.borrow_mut();
+                        s.detail_kind_key = "genre".into();
+                        s.detail_entity_id = name.clone();
+                    }
+                    ui.set_detail_can_star(false);
+                    ui.set_detail_starred(false);
                     let key = format!("genre-{}", name.to_lowercase());
                     show_detail(
                         ui,
@@ -1735,6 +1875,98 @@ fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, 
                         },
                     );
                     request_genre_cover(&mut session.borrow_mut(), &name);
+                }
+                Err(message) => ui.set_error(message.into()),
+            }
+        }
+        UiEvent::Favorites { token, result } => {
+            finish_pending(ui, session);
+            if token != session.borrow().token_favorites {
+                return;
+            }
+            match result {
+                Ok(starred) => {
+                    let (singles, albums): (Vec<Album>, Vec<Album>) =
+                        starred.albums.iter().cloned().partition(Album::is_single);
+                    let (images, playlists) = {
+                        let mut s = session.borrow_mut();
+                        s.starred_albums = starred.albums.iter().map(|a| a.id.clone()).collect();
+                        s.starred_artists = starred.artists.iter().map(|a| a.id.clone()).collect();
+                        s.starred_tracks = starred.songs.iter().map(|t| t.id.clone()).collect();
+                        s.fav_tracks = starred.songs.clone();
+                        for a in &starred.albums {
+                            request_cover(&mut s, a.cover_id());
+                        }
+                        for a in &starred.artists {
+                            request_artist_image(&mut s, a);
+                        }
+                        for t in &starred.songs {
+                            request_cover(&mut s, t.cover_id());
+                        }
+                        let fav_pl: Vec<Playlist> = s
+                            .playlists
+                            .iter()
+                            .filter(|p| s.starred_playlists.contains(&p.id))
+                            .cloned()
+                            .collect();
+                        for p in &fav_pl {
+                            request_playlist_cover(&mut s, p);
+                        }
+                        (s.images.clone(), fav_pl)
+                    };
+                    models.fav_singles.set_vec(
+                        singles
+                            .iter()
+                            .map(|a| {
+                                let mut item = album_item(a, &images);
+                                item.starred = true;
+                                item
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    models.fav_albums.set_vec(
+                        albums
+                            .iter()
+                            .map(|a| {
+                                let mut item = album_item(a, &images);
+                                item.starred = true;
+                                item
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    models.fav_artists.set_vec(
+                        artist_items(&starred.artists, &images)
+                            .into_iter()
+                            .map(|mut item| {
+                                item.starred = true;
+                                item
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    models.fav_playlists.set_vec(
+                        playlist_items(&playlists, &images)
+                            .into_iter()
+                            .map(|mut item| {
+                                item.starred = true;
+                                item
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    models.fav_tracks.set_vec(
+                        starred
+                            .songs
+                            .iter()
+                            .map(|t| {
+                                let mut item = track_item(t);
+                                item.starred = true;
+                                if let Some(img) = images.get(t.cover_id()) {
+                                    item.cover = img.clone();
+                                    item.has_cover = true;
+                                }
+                                item
+                            })
+                            .collect::<Vec<_>>(),
+                    );
                 }
                 Err(message) => ui.set_error(message.into()),
             }
@@ -1941,6 +2173,7 @@ fn play_index(ui: &AppWindow, session: &mut Session, index: usize) {
     ui.set_queue_index(index as i32);
     ui.set_current_id(track.id.clone().into());
     ui.set_now_title(track.title.clone().into());
+    ui.set_now_starred(!track.starred.is_empty());
     ui.set_now_album(track.album.clone().into());
     ui.set_now_artist(
         if track.artist.is_empty() {
@@ -2424,6 +2657,8 @@ fn paint(models: &Models, id: &str, image: &slint::Image) {
         &models.search_albums,
         &models.artist_singles,
         &models.artist_albums,
+        &models.fav_singles,
+        &models.fav_albums,
     ] {
         for row in 0..model.row_count() {
             if let Some(mut item) = model.row_data(row) {
@@ -2435,7 +2670,7 @@ fn paint(models: &Models, id: &str, image: &slint::Image) {
             }
         }
     }
-    for model in [&models.artists, &models.search_artists] {
+    for model in [&models.artists, &models.search_artists, &models.fav_artists] {
         for row in 0..model.row_count() {
             if let Some(mut item) = model.row_data(row) {
                 if item.image_id.as_str() == id {
@@ -2446,7 +2681,7 @@ fn paint(models: &Models, id: &str, image: &slint::Image) {
             }
         }
     }
-    for model in [&models.playlists, &models.artist_playlists] {
+    for model in [&models.playlists, &models.artist_playlists, &models.fav_playlists] {
         for row in 0..model.row_count() {
             if let Some(mut item) = model.row_data(row) {
                 if item.image_id.as_str() == id {
@@ -2457,7 +2692,12 @@ fn paint(models: &Models, id: &str, image: &slint::Image) {
             }
         }
     }
-    for model in [&models.tracks, &models.search_tracks, &models.queue] {
+    for model in [
+        &models.tracks,
+        &models.search_tracks,
+        &models.queue,
+        &models.fav_tracks,
+    ] {
         for row in 0..model.row_count() {
             if let Some(mut item) = model.row_data(row) {
                 if item.image_id.as_str() == id {
@@ -2508,6 +2748,7 @@ fn flush_config(session: &mut Session) {
         theme: config::theme_label(session.light_mode),
         accent: session.accent_id.clone(),
         dynamic_accent: session.dynamic_accent,
+        starred_playlists: session.starred_playlists.iter().cloned().collect(),
     };
     let _ = config::save_config(&config);
     session.volume_dirty = false;
@@ -2594,6 +2835,7 @@ fn album_item(album: &Album, images: &HashMap<String, slint::Image>) -> AlbumIte
         cover: slint::Image::default(),
         has_cover: false,
         tint: slint::Color::from_rgb_u8(r, g, b),
+        starred: !album.starred.is_empty(),
     };
     if let Some(image) = images.get(album.cover_id()) {
         item.cover = image.clone();
@@ -2677,6 +2919,7 @@ fn artist_items(
                 cover: slint::Image::default(),
                 has_cover: false,
                 tint: slint::Color::from_rgb_u8(r, g, b),
+                starred: !artist.starred.is_empty(),
                 albums: artist.album_count.to_string().into(),
                 tracks: artist
                     .song_count
@@ -2738,6 +2981,7 @@ fn playlist_items(
                 tint: slint::Color::from_rgb_u8(r, g, b),
                 duration: playback::format_duration(playlist.duration).into(),
                 tracks: playlist.song_count.to_string().into(),
+                starred: false,
             };
             if let Some(image) = images.get(&image_id) {
                 item.cover = image.clone();
@@ -3089,6 +3333,7 @@ fn show_search_shot(ui: &AppWindow, albums: &[Album], tracks: &HashMap<String, V
         cover_art: String::new(),
         song_count: Some(8),
         play_count: Some(0),
+        starred: String::new(),
     }];
     ui.set_search_albums(
         Rc::new(VecModel::from(
@@ -3136,6 +3381,7 @@ fn show_queue_shot(
 
 fn paint_now(ui: &AppWindow, track: &Track, progress: f32) {
     ui.set_now_title(track.title.clone().into());
+    ui.set_now_starred(!track.starred.is_empty());
     ui.set_now_album(track.album.clone().into());
     ui.set_now_artist(track.artist.clone().into());
     ui.set_playing(true);
@@ -3187,6 +3433,11 @@ mod tests {
             tracks: Rc::new(VecModel::default()),
             playlists: Rc::new(VecModel::default()),
             genres: Rc::new(VecModel::default()),
+            fav_singles: Rc::new(VecModel::default()),
+            fav_albums: Rc::new(VecModel::default()),
+            fav_artists: Rc::new(VecModel::default()),
+            fav_playlists: Rc::new(VecModel::default()),
+            fav_tracks: Rc::new(VecModel::default()),
             search_albums: Rc::new(VecModel::default()),
             search_artists: Rc::new(VecModel::default()),
             search_tracks: Rc::new(VecModel::default()),
@@ -3450,6 +3701,203 @@ fn request_genre_cover(session: &mut Session, genre: &str) {
     session.cover_cv.notify_one();
 }
 
+fn request_favorites(ui: &AppWindow, session: &Rc<RefCell<Session>>) {
+    let (client, tx, token) = {
+        let mut session = session.borrow_mut();
+        let Some(client) = session.client.clone() else {
+            return;
+        };
+        session.token_favorites += 1;
+        session.pending += 1;
+        (client, session.tx.clone(), session.token_favorites)
+    };
+    ui.set_busy(true);
+    thread::spawn(move || {
+        let result = client.starred().map_err(|err| err.to_string());
+        let _ = tx.send(UiEvent::Favorites { token, result });
+    });
+}
+
+fn toggle_star_album(
+    ui: &AppWindow,
+    session: &Rc<RefCell<Session>>,
+    models: &Models,
+    id: String,
+) {
+    if id.is_empty() {
+        return;
+    }
+    let (client, starred) = {
+        let mut s = session.borrow_mut();
+        let now_starred = if s.starred_albums.contains(&id) {
+            s.starred_albums.remove(&id);
+            false
+        } else {
+            s.starred_albums.insert(id.clone());
+            true
+        };
+        if s.detail_kind_key == "album" && s.detail_entity_id == id {
+            ui.set_detail_starred(now_starred);
+        }
+        (s.client.clone(), now_starred)
+    };
+    for model in [
+        &models.albums,
+        &models.search_albums,
+        &models.artist_singles,
+        &models.artist_albums,
+        &models.fav_singles,
+        &models.fav_albums,
+    ] {
+        for row in 0..model.row_count() {
+            if let Some(mut item) = model.row_data(row) {
+                if item.id.as_str() == id {
+                    item.starred = starred;
+                    model.set_row_data(row, item);
+                }
+            }
+        }
+    }
+    if ui.get_page() == 10 {
+        request_favorites(ui, session);
+    }
+    if let Some(client) = client {
+        thread::spawn(move || {
+            let _ = client.star_album(&id, starred);
+        });
+    }
+}
+
+fn toggle_star_artist(
+    ui: &AppWindow,
+    session: &Rc<RefCell<Session>>,
+    models: &Models,
+    id: String,
+) {
+    if id.is_empty() {
+        return;
+    }
+    let (client, starred) = {
+        let mut s = session.borrow_mut();
+        let now_starred = if s.starred_artists.contains(&id) {
+            s.starred_artists.remove(&id);
+            false
+        } else {
+            s.starred_artists.insert(id.clone());
+            true
+        };
+        if s.detail_kind_key == "artist" && s.detail_entity_id == id {
+            ui.set_detail_starred(now_starred);
+        }
+        (s.client.clone(), now_starred)
+    };
+    for model in [&models.artists, &models.search_artists, &models.fav_artists] {
+        for row in 0..model.row_count() {
+            if let Some(mut item) = model.row_data(row) {
+                if item.id.as_str() == id {
+                    item.starred = starred;
+                    model.set_row_data(row, item);
+                }
+            }
+        }
+    }
+    if ui.get_page() == 10 {
+        request_favorites(ui, session);
+    }
+    if let Some(client) = client {
+        thread::spawn(move || {
+            let _ = client.star_artist(&id, starred);
+        });
+    }
+}
+
+fn toggle_star_playlist(
+    ui: &AppWindow,
+    session: &Rc<RefCell<Session>>,
+    models: &Models,
+    id: String,
+) {
+    if id.is_empty() {
+        return;
+    }
+    let starred = {
+        let mut s = session.borrow_mut();
+        let now_starred = if s.starred_playlists.contains(&id) {
+            s.starred_playlists.remove(&id);
+            false
+        } else {
+            s.starred_playlists.insert(id.clone());
+            true
+        };
+        if s.detail_kind_key == "playlist" && s.detail_entity_id == id {
+            ui.set_detail_starred(now_starred);
+        }
+        flush_config(&mut s);
+        now_starred
+    };
+    for model in [&models.playlists, &models.artist_playlists, &models.fav_playlists] {
+        for row in 0..model.row_count() {
+            if let Some(mut item) = model.row_data(row) {
+                if item.id.as_str() == id {
+                    item.starred = starred;
+                    model.set_row_data(row, item);
+                }
+            }
+        }
+    }
+    if ui.get_page() == 10 {
+        request_favorites(ui, session);
+    }
+}
+
+fn toggle_star_track(
+    ui: &AppWindow,
+    session: &Rc<RefCell<Session>>,
+    models: &Models,
+    id: String,
+) {
+    if id.is_empty() {
+        return;
+    }
+    let (client, starred) = {
+        let mut s = session.borrow_mut();
+        let now_starred = if s.starred_tracks.contains(&id) {
+            s.starred_tracks.remove(&id);
+            false
+        } else {
+            s.starred_tracks.insert(id.clone());
+            true
+        };
+        if s.current.as_ref().map(|t| t.id.as_str()) == Some(id.as_str()) {
+            ui.set_now_starred(now_starred);
+        }
+        (s.client.clone(), now_starred)
+    };
+    for model in [
+        &models.tracks,
+        &models.search_tracks,
+        &models.queue,
+        &models.fav_tracks,
+    ] {
+        for row in 0..model.row_count() {
+            if let Some(mut item) = model.row_data(row) {
+                if item.id.as_str() == id {
+                    item.starred = starred;
+                    model.set_row_data(row, item);
+                }
+            }
+        }
+    }
+    if ui.get_page() == 10 {
+        request_favorites(ui, session);
+    }
+    if let Some(client) = client {
+        thread::spawn(move || {
+            let _ = client.star_song(&id, starred);
+        });
+    }
+}
+
 fn genre_meta(genre: &Genre) -> String {
     let mut parts = Vec::new();
     if genre.song_count > 0 {
@@ -3476,6 +3924,7 @@ fn genre_items(genres: &[Genre]) -> Vec<GenreItem> {
                 meta: genre_meta(g).into(),
                 initials: loop_core::models::artist_initials(&g.value).into(),
                 tint: slint::Color::from_rgb_u8(r, gr, b),
+                starred: false,
             }
         })
         .collect()

@@ -7,7 +7,7 @@ use crate::covers;
 use crate::error::{french_network_error, Error};
 use crate::models::{
     Album, AlbumDetail, Artist, ArtistDetail, ArtistInfo, Genre, Playlist, PlaylistDetail,
-    SearchResult, Track,
+    SearchResult, StarredResult, Track,
 };
 use crate::parse;
 
@@ -188,6 +188,26 @@ impl SubsonicClient {
             covers::mosaic(&tiles)
         };
         covers::encode_png(&image)
+    }
+
+    pub fn starred(&self) -> Result<StarredResult, Error> {
+        let value = self.get_json("getStarred2", &[])?;
+        parse::starred_value(&value)
+    }
+
+    pub fn star_song(&self, id: &str, starred: bool) -> Result<(), Error> {
+        let method = if starred { "star" } else { "unstar" };
+        self.get_json(method, &[("id", id)]).map(|_| ())
+    }
+
+    pub fn star_album(&self, id: &str, starred: bool) -> Result<(), Error> {
+        let method = if starred { "star" } else { "unstar" };
+        self.get_json(method, &[("albumId", id)]).map(|_| ())
+    }
+
+    pub fn star_artist(&self, id: &str, starred: bool) -> Result<(), Error> {
+        let method = if starred { "star" } else { "unstar" };
+        self.get_json(method, &[("artistId", id)]).map(|_| ())
     }
 
     pub fn cover(&self, id: &str, size: u32) -> Result<Vec<u8>, Error> {
