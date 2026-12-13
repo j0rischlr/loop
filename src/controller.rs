@@ -189,6 +189,9 @@ struct Session {
     light_mode: bool,
     accent_id: String,
     dynamic_accent: bool,
+    eq_enabled: bool,
+    eq_preset: String,
+    eq_bands: [f32; 10],
     cover_queue: Arc<Mutex<VecDeque<CoverJob>>>,
     cover_cv: Arc<Condvar>,
     now_cover_id: String,
@@ -265,9 +268,17 @@ fn launch() -> Result<(), String> {
     let light_mode = config::theme_is_light(&config.theme);
     let accent_id = config.accent.clone();
     let dynamic_accent = config.dynamic_accent;
+    let eq_enabled = config.eq_enabled;
+    let eq_preset = config.eq_preset.clone();
+    let eq_bands = config.eq_bands;
     ui.set_light_mode(light_mode);
     ui.set_accent_id(accent_id.clone().into());
     ui.set_dynamic_accent(dynamic_accent);
+    ui.set_eq_enabled(eq_enabled);
+    ui.set_eq_preset(eq_preset.clone().into());
+    ui.set_eq_bands(slint::ModelRc::new(slint::VecModel::from(
+        eq_bands.to_vec(),
+    )));
     ui.set_repeat_mode(0);
 
     let (tx, events) = std::sync::mpsc::channel();
@@ -278,6 +289,8 @@ fn launch() -> Result<(), String> {
     spawn_cover_workers(cover_queue.clone(), cover_cv.clone(), cover_tx);
 
     let player = Player::spawn();
+    player.shared().set_eq_enabled(eq_enabled);
+    player.shared().set_eq_bands(eq_bands);
     player.set_volume(config.volume);
     let mpris = start_mpris(mpris_tx);
 
@@ -348,6 +361,9 @@ fn launch() -> Result<(), String> {
         light_mode,
         accent_id,
         dynamic_accent,
+        eq_enabled,
+        eq_preset,
+        eq_bands,
         cover_queue,
         cover_cv,
         now_cover_id: String::new(),
@@ -442,10 +458,22 @@ fn launch() -> Result<(), String> {
         slint::TimerMode::Repeated,
         Duration::from_millis(40),
         move || {
-            if ui_audio.get_player_expanded() {
+            let expanded = ui_audio.get_player_expanded();
+            let in_settings = ui_audio.get_page() == 8;
+            if expanded || in_settings {
                 let snap = session_audio.borrow().player.shared().snapshot();
-                ui_audio.set_audio_energy(snap.energy);
-                ui_audio.set_audio_pulse(snap.beat_pulse);
+                if expanded {
+                    ui_audio.set_audio_energy(snap.energy);
+                    ui_audio.set_audio_pulse(snap.beat_pulse);
+                }
+                if in_settings {
+                    ui_audio.set_eq_spectrum(slint::ModelRc::new(slint::VecModel::from(
+                        snap.eq_spectrum.to_vec(),
+                    )));
+                    ui_audio.set_eq_peaks(slint::ModelRc::new(slint::VecModel::from(
+                        snap.eq_peaks.to_vec(),
+                    )));
+                }
             }
         },
     );
@@ -579,6 +607,67 @@ fn wire(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Rc<Models>) {
             ensure_cover_accent(&mut session, &id);
         }
         apply_theme(&ui_dyn, &session);
+        flush_config(&mut session);
+    });
+
+    let session_eq_en = session.clone();
+    ui.on_eq_enabled_changed(move |enabled| {
+        let mut session = session_eq_en.borrow_mut();
+        session.eq_enabled = enabled;
+        session.player.shared().set_eq_enabled(enabled);
+        flush_config(&mut session);
+    });
+
+    let ui_eq_band = ui.clone_strong();
+    let session_eq_band = session.clone();
+    ui.on_eq_band_changed(move |index, gain_db, commit| {
+        let idx = index as usize;
+        if idx >= 10 {
+            return;
+        }
+        let clamped = loop_core::eq::clamp_gain(gain_db);
+        let mut session = session_eq_band.borrow_mut();
+        session.eq_bands[idx] = clamped;
+        session.eq_preset = "custom".into();
+        session.player.shared().set_eq_band(idx, clamped);
+        ui_eq_band.set_eq_preset("custom".into());
+        ui_eq_band.set_eq_bands(slint::ModelRc::new(slint::VecModel::from(
+            session.eq_bands.to_vec(),
+        )));
+        if commit {
+            flush_config(&mut session);
+        }
+    });
+
+    let ui_eq_preset = ui.clone_strong();
+    let session_eq_preset = session.clone();
+    ui.on_eq_preset_selected(move |id| {
+        let id_str = id.to_string();
+        if let Some(gains) = loop_core::eq::preset_gains(&id_str) {
+            let mut session = session_eq_preset.borrow_mut();
+            session.eq_preset = id_str.clone();
+            session.eq_bands = gains;
+            session.player.shared().set_eq_bands(gains);
+            ui_eq_preset.set_eq_preset(id_str.into());
+            ui_eq_preset.set_eq_bands(slint::ModelRc::new(slint::VecModel::from(
+                gains.to_vec(),
+            )));
+            flush_config(&mut session);
+        }
+    });
+
+    let ui_eq_reset = ui.clone_strong();
+    let session_eq_reset = session.clone();
+    ui.on_eq_reset(move || {
+        let gains = [0.0f32; 10];
+        let mut session = session_eq_reset.borrow_mut();
+        session.eq_preset = "flat".into();
+        session.eq_bands = gains;
+        session.player.shared().set_eq_bands(gains);
+        ui_eq_reset.set_eq_preset("flat".into());
+        ui_eq_reset.set_eq_bands(slint::ModelRc::new(slint::VecModel::from(
+            gains.to_vec(),
+        )));
         flush_config(&mut session);
     });
 
@@ -906,6 +995,9 @@ fn begin_login(
     let theme = config::theme_label(session.borrow().light_mode);
     let accent = session.borrow().accent_id.clone();
     let dynamic_accent = session.borrow().dynamic_accent;
+    let eq_enabled = session.borrow().eq_enabled;
+    let eq_preset = session.borrow().eq_preset.clone();
+    let eq_bands = session.borrow().eq_bands;
     let starred_playlists: Vec<String> = session
         .borrow()
         .starred_playlists
@@ -929,6 +1021,9 @@ fn begin_login(
                     accent,
                     dynamic_accent,
                     starred_playlists,
+                    eq_enabled,
+                    eq_preset,
+                    eq_bands,
                 };
                 let _ = config::save_config(&saved);
                 let _ = tx.send(UiEvent::LoginOk { client, note });
@@ -2749,6 +2844,9 @@ fn flush_config(session: &mut Session) {
         accent: session.accent_id.clone(),
         dynamic_accent: session.dynamic_accent,
         starred_playlists: session.starred_playlists.iter().cloned().collect(),
+        eq_enabled: session.eq_enabled,
+        eq_preset: session.eq_preset.clone(),
+        eq_bands: session.eq_bands,
     };
     let _ = config::save_config(&config);
     session.volume_dirty = false;

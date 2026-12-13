@@ -25,6 +25,8 @@ use symphonia::core::probe::Hint;
 
 use rodio::Source;
 
+use crate::eq::{EqProcessor, EqShared, SpectrumAnalyzer, BAND_COUNT};
+
 const NONE_MS: u64 = u64::MAX;
 
 #[derive(Clone)]
@@ -399,6 +401,7 @@ pub struct Shared {
     seek_nonce: Arc<AtomicU64>,
     energy_bits: Arc<AtomicU32>,
     pulse_bits: Arc<AtomicU32>,
+    eq: Arc<EqShared>,
     error: Arc<Mutex<Option<String>>>,
 }
 
@@ -417,21 +420,37 @@ impl Shared {
             seek_nonce: Arc::new(AtomicU64::new(0)),
             energy_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             pulse_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            eq: Arc::new(EqShared::new()),
             error: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_eq_enabled(&self, enabled: bool) {
+        self.eq.set_enabled(enabled);
+    }
+
+    pub fn set_eq_bands(&self, gains: [f32; BAND_COUNT]) {
+        self.eq.set_gains(gains);
+    }
+
+    pub fn set_eq_band(&self, index: usize, gain_db: f32) {
+        self.eq.set_band(index, gain_db);
     }
 
     pub fn snapshot(&self) -> Snapshot {
         let generation = self.generation.load(Ordering::Relaxed);
         let finished_gen = self.finished_gen.load(Ordering::Relaxed);
         let playing = self.playing.load(Ordering::Relaxed);
-        let (energy, beat_pulse) = if playing {
+        let (energy, beat_pulse, eq_spectrum, eq_peaks) = if playing {
+            let (spec, peaks) = self.eq.read_spectrum();
             (
                 f32::from_bits(self.energy_bits.load(Ordering::Relaxed)),
                 f32::from_bits(self.pulse_bits.load(Ordering::Relaxed)),
+                spec,
+                peaks,
             )
         } else {
-            (0.0, 0.0)
+            (0.0, 0.0, [0.0; BAND_COUNT], [0.0; BAND_COUNT])
         };
         Snapshot {
             position_secs: self.display_ms.load(Ordering::Relaxed) as f64 / 1000.0,
@@ -442,6 +461,8 @@ impl Shared {
             generation,
             energy,
             beat_pulse,
+            eq_spectrum,
+            eq_peaks,
         }
     }
 
@@ -466,6 +487,8 @@ pub struct Snapshot {
     pub generation: u64,
     pub energy: f32,
     pub beat_pulse: f32,
+    pub eq_spectrum: [f32; BAND_COUNT],
+    pub eq_peaks: [f32; BAND_COUNT],
 }
 
 enum Command {
@@ -739,6 +762,10 @@ fn audio_thread(rx: std::sync::mpsc::Receiver<Command>, state: Shared) {
                 avg_bass: 0.02,
                 smooth_energy: 0.0,
                 smooth_pulse: 0.0,
+                eq: EqProcessor::new(prepared.rate, prepared.channels),
+                spectrum: SpectrumAnalyzer::new(prepared.rate),
+                channel_index: 0,
+                frame_sum: 0.0,
             };
             player.append(source);
             player.set_volume(volume);
@@ -810,6 +837,10 @@ struct PcmSource {
     avg_bass: f32,
     smooth_energy: f32,
     smooth_pulse: f32,
+    eq: EqProcessor,
+    spectrum: SpectrumAnalyzer,
+    channel_index: usize,
+    frame_sum: f32,
 }
 
 impl PcmSource {
@@ -825,6 +856,7 @@ impl PcmSource {
         }
         let frame = (ms as f64 / 1000.0 * f64::from(self.rate)) as u64;
         self.cursor = frame.saturating_mul(u64::from(self.channels));
+        self.eq.reset_state();
         self.state.display_ms.store(ms, Ordering::Relaxed);
     }
 
@@ -888,9 +920,23 @@ impl Iterator for PcmSource {
             self.apply_seek();
             let guard = self.pcm.inner.lock().expect("pcm");
             if (self.cursor as usize) < guard.samples.len() {
-                let sample = guard.samples[self.cursor as usize];
+                let raw_sample = guard.samples[self.cursor as usize];
                 drop(guard);
                 self.cursor += 1;
+                if self.channel_index == 0 {
+                    self.eq.sync(&self.state.eq);
+                }
+                let sample = self.eq.process(self.channel_index, raw_sample);
+                self.frame_sum += sample;
+                self.channel_index += 1;
+                if self.channel_index >= self.channels.max(1) as usize {
+                    let mono = self.frame_sum / self.channels.max(1) as f32;
+                    self.frame_sum = 0.0;
+                    self.channel_index = 0;
+                    if let Some((levels, peaks)) = self.spectrum.push(mono) {
+                        self.state.eq.store_spectrum(&levels, &peaks);
+                    }
+                }
                 self.analyze_sample(sample);
                 if self.cursor.is_multiple_of(channels * 256) {
                     self.note_position();
@@ -940,6 +986,7 @@ impl Source for PcmSource {
         let ms = pos.as_millis() as u64;
         let frame = (ms as f64 / 1000.0 * f64::from(self.rate)) as u64;
         self.cursor = frame.saturating_mul(u64::from(self.channels.max(1)));
+        self.eq.reset_state();
         self.state.display_ms.store(ms, Ordering::Relaxed);
         Ok(())
     }

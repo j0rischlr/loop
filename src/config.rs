@@ -35,6 +35,15 @@ pub struct Config {
     /// Identifiants des playlists mises en favoris (stockage local).
     #[serde(default)]
     pub starred_playlists: Vec<String>,
+    /// Égaliseur audio activé.
+    #[serde(default)]
+    pub eq_enabled: bool,
+    /// Identifiant du preset EQ actif (`flat`, `bass`, `vocal`, `rock`, `electro`, `acoustic`, `jazz`, `night`, `custom`).
+    #[serde(default = "default_eq_preset")]
+    pub eq_preset: String,
+    /// Gains des 10 bandes EQ en dB (-12.0 à +12.0).
+    #[serde(default)]
+    pub eq_bands: [f32; 10],
 }
 
 fn default_volume() -> f32 {
@@ -51,6 +60,10 @@ fn default_theme() -> String {
 
 fn default_accent() -> String {
     "violet".into()
+}
+
+fn default_eq_preset() -> String {
+    "flat".into()
 }
 
 pub fn theme_is_light(value: &str) -> bool {
@@ -160,6 +173,9 @@ impl Default for Config {
             accent: default_accent(),
             dynamic_accent: false,
             starred_playlists: Vec::new(),
+            eq_enabled: false,
+            eq_preset: default_eq_preset(),
+            eq_bands: [0.0; 10],
         }
     }
 }
@@ -274,6 +290,9 @@ mod tests {
             accent: "emerald".into(),
             dynamic_accent: true,
             starred_playlists: vec!["pl-1".into()],
+            eq_enabled: true,
+            eq_preset: "rock".into(),
+            eq_bands: [4.5, 3.5, 2.0, 0.5, -1.0, -0.5, 1.5, 3.5, 4.5, 4.0],
         };
         save_config_file(&path, &config).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
