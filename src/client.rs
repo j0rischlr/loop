@@ -92,6 +92,24 @@ impl SubsonicClient {
         parse::albums_from_value(&value)
     }
 
+    pub fn newest_albums(&self, size: u32) -> Result<Vec<Album>, Error> {
+        let size = size.to_string();
+        let value = self.get_json(
+            "getAlbumList2",
+            &[("type", "newest"), ("size", &size)],
+        )?;
+        parse::albums_from_value(&value)
+    }
+
+    pub fn recent_albums(&self, size: u32) -> Result<Vec<Album>, Error> {
+        let size = size.to_string();
+        let value = self.get_json(
+            "getAlbumList2",
+            &[("type", "recent"), ("size", &size)],
+        )?;
+        parse::albums_from_value(&value)
+    }
+
     pub fn artists(&self) -> Result<Vec<Artist>, Error> {
         let value = self.get_json("getArtists", &[])?;
         parse::artists_from_value(&value)

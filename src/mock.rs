@@ -209,8 +209,13 @@ fn route(
                 .and_then(|v| v.parse::<usize>().ok())
                 .unwrap_or(50);
             let mut albums = library.albums.clone();
-            if query.get("type").map(String::as_str) != Some("random") {
-                albums.sort_by_key(|album| album.name.to_lowercase());
+            match query.get("type").map(String::as_str) {
+                Some("random") => {}
+                Some("newest") => {
+                    albums.sort_by(|a, b| b.created.cmp(&a.created));
+                }
+                Some("recent") => {}
+                _ => albums.sort_by_key(|album| album.name.to_lowercase()),
             }
             let slice = albums
                 .into_iter()

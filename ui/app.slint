@@ -103,6 +103,18 @@ export struct HomeSpot {
     available: bool,
 }
 
+export struct HomeCardItem {
+    id: string,
+    kind: string,
+    badge: string,
+    title: string,
+    subtitle: string,
+    image-id: string,
+    cover: image,
+    has-cover: bool,
+    tint: color,
+}
+
 export struct GenreItem {
     name: string,
     meta: string,
@@ -320,7 +332,7 @@ component CoverArt inherits Rectangle {
     in property <length> mark-size: 28px;
 
     border-radius: root.radius;
-    background: @linear-gradient(160deg, root.tint.brighter(0.28), root.tint.darker(0.45));
+    background: root.has-cover ? transparent : @linear-gradient(160deg, root.tint.brighter(0.28), root.tint.darker(0.45));
     clip: true;
 
     Text {
@@ -1919,6 +1931,183 @@ component EqualizerCard inherits Rectangle {
     }
 }
 
+component HomeCoverCard inherits Rectangle {
+    in property <HomeCardItem> item;
+    callback open();
+    callback play();
+
+    width: 156px;
+    height: 214px;
+    border-radius: 14px;
+    background: area.has-hover ? Theme.bg-surface-hover : Theme.bg-surface;
+    animate background { duration: 150ms; easing: ease; }
+    clip: true;
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        CoverArt {
+            width: 140px;
+            height: 140px;
+            cover: root.item.cover;
+            has-cover: root.item.has-cover;
+            tint: root.item.tint;
+            mark: "";
+            radius: 10px;
+        }
+        Text {
+            text: root.item.title;
+            color: Theme.text-primary;
+            font-size: 13px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.item.subtitle;
+            color: Theme.text-muted;
+            font-size: 12px;
+            overflow: elide;
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+
+    if root.item.badge != "": Rectangle {
+        x: 14px;
+        y: 14px;
+        height: 20px;
+        border-radius: 10px;
+        background: Theme.light ? #ffffffdd : #0c0e13cc;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            alignment: center;
+            Text {
+                text: root.item.badge;
+                color: Theme.text-primary;
+                font-size: 10px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    Rectangle {
+        property <bool> hovered: area.has-hover || play-area.has-hover;
+        width: play-area.has-hover ? 46px : 42px;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: 8px + (140px - self.height) / 2;
+        border-radius: self.width / 2;
+        background: play-area.has-hover ? Theme.accent-hover : Theme.accent;
+        opacity: hovered ? 1 : 0;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000088;
+        animate opacity { duration: 180ms; easing: ease-out; }
+        animate width, height { duration: 140ms; easing: ease-out; }
+        animate background { duration: 140ms; easing: ease-out; }
+        Text {
+            x: 1px;
+            width: 100%;
+            height: 100%;
+            text: "▶";
+            color: Theme.bg-window;
+            font-size: 15px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        play-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.play(); }
+        }
+    }
+}
+
+component HomeShelf inherits VerticalLayout {
+    in property <string> title;
+    in property <[HomeCardItem]> items;
+    callback open-item(int, HomeCardItem);
+    callback play-item(int, HomeCardItem);
+
+    spacing: 10px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        cross-axis-alignment: center;
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: 18px;
+            font-weight: 700;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        if flick.content-width > flick.width: HorizontalLayout {
+            spacing: 6px;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: prev-a.has-hover ? Theme.bg-surface-hover : Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    text: "‹";
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                prev-a := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        flick.content-x = min(0px, flick.content-x + 340px);
+                    }
+                }
+            }
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: next-a.has-hover ? Theme.bg-surface-hover : Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                Text {
+                    text: "›";
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                next-a := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        flick.content-x = max(flick.width - flick.content-width, flick.content-x - 340px);
+                    }
+                }
+            }
+        }
+    }
+
+    flick := Flickable {
+        height: 218px;
+        content-height: self.height;
+        content-width: max(self.width, root.items.length * 168px - 12px);
+
+        for item[i] in root.items: HomeCoverCard {
+            x: i * 168px;
+            y: 0px;
+            item: item;
+            open => { root.open-item(i, item); }
+            play => { root.play-item(i, item); }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Loop";
     preferred-width: 1180px;
@@ -1957,6 +2146,8 @@ export component AppWindow inherits Window {
             view-ready = true;
         }
     }
+    property <float> brand-orbit-deg: -63.435;
+    animate brand-orbit-deg { duration: 900ms; easing: cubic-bezier(0.35, 0.0, 0.2, 1.0); }
     in-out property <string> page-title: "Albums";
     in-out property <int> nav-section: 0;
     in-out property <bool> compact: self.width < 920px;
@@ -2006,6 +2197,8 @@ export component AppWindow inherits Window {
     in-out property <HomeSpot> home-album;
     in-out property <HomeSpot> home-playlist;
     in-out property <HomeSpot> home-genre;
+    in-out property <[HomeCardItem]> home-recent-added: [];
+    in-out property <[HomeCardItem]> home-recent-tracks: [];
 
     in-out property <bool> playing: false;
     in-out property <bool> buffering: false;
@@ -2058,6 +2251,8 @@ export component AppWindow inherits Window {
     callback open-album(string);
     callback open-artist(string);
     callback open-playlist(string);
+    callback play-playlist(string);
+    callback play-recent-track(int);
     callback open-genre(string);
     callback toggle-star-album(string);
     callback toggle-star-artist(string);
@@ -2295,34 +2490,65 @@ export component AppWindow inherits Window {
                         padding-right: 12px;
                         spacing: 6px;
                         HorizontalLayout {
-                            spacing: 8px;
-                            padding-left: 4px;
+                            spacing: 6px;
                             padding-bottom: 16px;
                             cross-axis-alignment: center;
-                            Rectangle {
-                                width: 28px;
-                                height: 28px;
-                                border-radius: 14px;
-                                border-width: 3px;
-                                border-color: Theme.accent;
-                                Rectangle {
-                                    width: 8px;
-                                    height: 8px;
-                                    border-radius: 4px;
-                                    background: #5ee0c5;
-                                    x: 14px;
-                                    y: 2px;
+                            brand := Rectangle {
+                                horizontal-stretch: 1;
+                                height: 36px;
+                                border-radius: 10px;
+                                accessible-role: button;
+                                accessible-label: "Accueil et actualiser";
+                                background: brand-touch.pressed
+                                    ? Theme.bg-surface-alt
+                                    : (brand-touch.has-hover ? Theme.bg-surface-hover : transparent);
+                                animate background { duration: 120ms; easing: ease; }
+
+                                HorizontalLayout {
+                                    padding-left: 4px;
+                                    padding-right: 6px;
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+                                    alignment: root.compact ? center : start;
+
+                                    Rectangle {
+                                        width: 28px;
+                                        height: 28px;
+                                        border-radius: 14px;
+                                        border-width: 3px;
+                                        border-color: Theme.accent;
+                                        Rectangle {
+                                            property <angle> phase: root.brand-orbit-deg * 1deg;
+                                            width: 8px;
+                                            height: 8px;
+                                            border-radius: 4px;
+                                            background: #5ee0c5;
+                                            x: (parent.width - self.width) / 2 + cos(phase) * 8.94px;
+                                            y: (parent.height - self.height) / 2 + sin(phase) * 8.94px;
+                                        }
+                                    }
+                                    if !root.compact: Text {
+                                        text: "loop";
+                                        color: Theme.text-primary;
+                                        font-size: 22px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                brand-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.brand-orbit-deg += 360;
+                                        if (root.page == 7) {
+                                            root.view-ready = false;
+                                            view-timer.running = false;
+                                            view-timer.running = true;
+                                        }
+                                        root.refresh-home();
+                                    }
                                 }
                             }
-                            if !root.compact: Text {
-                                text: "loop";
-                                color: Theme.text-primary;
-                                font-size: 22px;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
-                            if root.compact: Rectangle { horizontal-stretch: 1; }
                             account := Rectangle {
                                 width: 28px;
                                 height: 28px;
@@ -2385,7 +2611,6 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        NavButton { label: root.compact ? "Ac" : "Accueil"; active: root.page == 7; clicked => { root.navigate(7); } }
                         NavButton { label: root.compact ? "A" : "Albums"; active: root.page == 0 || (root.page == 5 && root.nav-section == 0); clicked => { root.navigate(0); } }
                         NavButton { label: root.compact ? "Ar" : "Artistes"; active: root.page == 1 || root.page == 6 || (root.page == 5 && root.nav-section == 1); clicked => { root.navigate(1); } }
                         NavButton { label: root.compact ? "P" : "Playlists"; active: root.page == 2 || (root.page == 5 && root.nav-section == 2); clicked => { root.navigate(2); } }
@@ -2393,14 +2618,6 @@ export component AppWindow inherits Window {
                         NavButton { label: root.compact ? "F" : "Favoris"; active: root.page == 10; clicked => { root.navigate(10); } }
                         Rectangle { vertical-stretch: 1; }
                         NavButton { label: root.compact ? "Pa" : "Paramètres"; active: root.page == 8; clicked => { root.navigate(8); } }
-                        if !root.compact: HorizontalLayout {
-                            padding-left: 8px;
-                            Text {
-                                text: "Espace lecture · flèches";
-                                color: Theme.text-subtle;
-                                font-size: 11px;
-                            }
-                        }
                     }
                 }
 
@@ -2481,11 +2698,6 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 cross-axis-alignment: center;
                                 horizontal-stretch: 0;
-                                if root.page == 7: Chip {
-                                    width: 112px;
-                                    label: "Actualiser";
-                                    clicked => { root.refresh-home(); }
-                                }
                                 if root.page == 1 || root.page == 2: Rectangle {
                                     height: 40px;
                                     border-radius: 12px;
@@ -2848,7 +3060,33 @@ export component AppWindow inherits Window {
                                 padding-right: 24px;
                                 padding-top: 8px;
                                 padding-bottom: 24px;
-                                spacing: 16px;
+                                spacing: 18px;
+
+                                if root.home-recent-added.length > 0: HomeShelf {
+                                    title: "Ajout récent";
+                                    items: root.home-recent-added;
+                                    open-item(i, item) => {
+                                        if (item.kind == "playlist") {
+                                            root.open-playlist(item.id);
+                                        } else {
+                                            root.open-album(item.id);
+                                        }
+                                    }
+                                    play-item(i, item) => {
+                                        if (item.kind == "playlist") {
+                                            root.play-playlist(item.id);
+                                        } else {
+                                            root.play-album(item.id);
+                                        }
+                                    }
+                                }
+
+                                if root.home-recent-tracks.length > 0: HomeShelf {
+                                    title: "Titres récemment joués";
+                                    items: root.home-recent-tracks;
+                                    open-item(i, item) => { root.play-recent-track(i); }
+                                    play-item(i, item) => { root.play-recent-track(i); }
+                                }
 
                                 HomeBanner {
                                     spot: root.home-artist;
@@ -4176,8 +4414,8 @@ export component AppWindow inherits Window {
                                 has-cover: root.now-has-cover;
                                 tint: root.now-tint;
                                 mark: "♪";
-                                border-width: 1px;
-                                border-color: #ffffff28;
+                                border-width: 0px;
+                                border-color: transparent;
                                 drop-shadow-blur: 28px + fullscreen-player.pulse * 24px;
                                 drop-shadow-offset-y: 12px;
                                 drop-shadow-color: #00000088;

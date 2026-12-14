@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
+use crate::models::Track;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Config {
@@ -269,6 +270,56 @@ pub fn ensure_cache_dir() -> Result<PathBuf, Error> {
     Ok(dir)
 }
 
+pub fn recent_tracks_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("recent_tracks.json"))
+}
+
+pub fn load_recent_tracks() -> Vec<Track> {
+    recent_tracks_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str::<Vec<Track>>(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_recent_tracks(tracks: &[Track]) -> Result<(), Error> {
+    let Some(path) = recent_tracks_path() else {
+        return Ok(());
+    };
+    save_recent_tracks_file(&path, tracks)
+}
+
+pub fn save_recent_tracks_file(path: &Path, tracks: &[Track]) -> Result<(), Error> {
+    if let Some(parent) = path.parent() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|_| Error::message("Impossible de créer le dossier de configuration."))?;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    let text = serde_json::to_string(tracks)
+        .map_err(|_| Error::message("Impossible de sérialiser l'historique."))?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| Error::message("Impossible d'écrire l'historique."))?;
+    file.write_all(text.as_bytes())
+        .map_err(|_| Error::message("Impossible d'écrire l'historique."))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        .map_err(|_| Error::message("Impossible de protéger l'historique."))?;
+    Ok(())
+}
+
+/// Insère `track` en tête sans doublon et borne la liste à `limit` éléments.
+pub fn record_recent_track(history: &mut Vec<Track>, track: Track, limit: usize) {
+    history.retain(|t| t.id != track.id);
+    history.insert(0, track);
+    history.truncate(limit);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,6 +374,52 @@ mod tests {
         assert_eq!(legacy.accent, "violet");
         assert!(!legacy.dynamic_accent);
         assert_eq!(accent_rgb("unknown", false), (139, 124, 255));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_tracks_deduplicates_and_persists() {
+        let dir = std::env::temp_dir().join(format!("loop-rec-{}-{}", std::process::id(), line!()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("recent_tracks.json");
+        let make = |id: &str| Track {
+            id: id.into(),
+            title: format!("Titre {id}"),
+            album: "Album".into(),
+            artist: "Artiste".into(),
+            artist_id: String::new(),
+            album_id: String::new(),
+            cover_art: String::new(),
+            track: 1,
+            duration: 120,
+            suffix: "mp3".into(),
+            content_type: String::new(),
+            year: 2024,
+            genre: String::new(),
+            genres: Vec::new(),
+            bit_rate: 320,
+            play_count: 0,
+            starred: String::new(),
+            disc_number: 1,
+            artists: Vec::new(),
+        };
+        let mut history = Vec::new();
+        record_recent_track(&mut history, make("1"), 2);
+        record_recent_track(&mut history, make("2"), 2);
+        record_recent_track(&mut history, make("1"), 2);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].id, "1");
+        assert_eq!(history[1].id, "2");
+        record_recent_track(&mut history, make("3"), 2);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].id, "3");
+
+        save_recent_tracks_file(&path, &history).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let text = fs::read_to_string(&path).unwrap();
+        let loaded: Vec<Track> = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded, history);
         let _ = fs::remove_dir_all(&dir);
     }
 }
