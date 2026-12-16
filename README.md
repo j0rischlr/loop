@@ -1,5 +1,12 @@
 # Loop
 
+<img width="1429" height="948" alt="image" src="https://github.com/user-attachments/assets/4e9cccd0-37b0-4a56-826b-e066f20ba860" />
+<img width="1498" height="1024" alt="image" src="https://github.com/user-attachments/assets/c50c02db-7f9d-4eb0-8c75-3c23ec83f3ef" />
+<img width="1498" height="1024" alt="image" src="https://github.com/user-attachments/assets/874ed2a8-3797-4612-8fb6-989d8f17738a" />
+
+
+
+
 **Loop** est un client musical natif, rapide et léger pour **Navidrome** (API Subsonic), **Jellyfin** et vos **fichiers locaux**, écrit en Rust avec une interface Slint.
 
 ## Fonctionnalités
