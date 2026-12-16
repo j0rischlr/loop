@@ -21,7 +21,8 @@ use loop_core::covers::{self};
 use loop_core::keystore;
 use loop_core::models::{Album, Artist, Genre, Playlist, StarredResult, Track};
 use loop_core::playback::{self, PrevAction, RepeatMode};
-use loop_core::SubsonicClient;
+use loop_core::local::{LocalLibrary, LocalStars};
+use loop_core::{JellyfinClient, MusicSource, SubsonicClient};
 use slint::{ComponentHandle, Model, VecModel};
 use souvlaki::{MediaControlEvent, SeekDirection};
 
@@ -40,12 +41,27 @@ enum RecentAdded {
 }
 
 enum UiEvent {
-    AutoLogin(Option<String>),
-    LoginOk {
+    AutoRestore {
+        navidrome: Option<SubsonicClient>,
+        jellyfin: Option<JellyfinClient>,
+        local: Option<Arc<LocalLibrary>>,
+        note: Option<String>,
+    },
+    JellyfinValidated {
+        client: JellyfinClient,
+    },
+    JellyfinFailed(String),
+    NavidromeValidated {
         client: SubsonicClient,
         note: Option<String>,
     },
-    LoginErr(String),
+    NavidromeFailed(String),
+    LocalValidated {
+        library: Arc<LocalLibrary>,
+        path: String,
+        summary: String,
+    },
+    LocalFailed(String),
     Albums {
         token: u64,
         append: bool,
@@ -119,7 +135,7 @@ enum CoverKind {
 }
 
 struct CoverJob {
-    client: SubsonicClient,
+    client: MusicSource,
     id: String,
     generation: u64,
     kind: CoverKind,
@@ -133,7 +149,17 @@ struct CoverReady {
 
 struct Session {
     tx: std::sync::mpsc::Sender<UiEvent>,
-    client: Option<SubsonicClient>,
+    client: Option<MusicSource>,
+    pending_navidrome: Option<SubsonicClient>,
+    pending_jellyfin: Option<JellyfinClient>,
+    pending_local: Option<Arc<LocalLibrary>>,
+    jellyfin_url: String,
+    jellyfin_user: String,
+    jellyfin_insecure: bool,
+    local_music_dir: String,
+    local_starred_songs: HashSet<String>,
+    local_starred_albums: HashSet<String>,
+    local_starred_artists: HashSet<String>,
     player: Player,
     insecure: bool,
     volume: f32,
@@ -284,6 +310,17 @@ fn launch() -> Result<(), String> {
     let eq_enabled = config.eq_enabled;
     let eq_preset = config.eq_preset.clone();
     let eq_bands = config.eq_bands;
+    let local_music_dir = config.local_music_dir.clone();
+    let local_starred_songs: HashSet<String> = config.local_starred_songs.iter().cloned().collect();
+    let local_starred_albums: HashSet<String> = config.local_starred_albums.iter().cloned().collect();
+    let local_starred_artists: HashSet<String> = config.local_starred_artists.iter().cloned().collect();
+    let jellyfin_url = config.jellyfin_url.clone();
+    let jellyfin_user = config.jellyfin_user.clone();
+    let jellyfin_insecure = config.jellyfin_insecure_tls;
+    ui.set_local_path(local_music_dir.clone().into());
+    ui.set_jellyfin_url(jellyfin_url.clone().into());
+    ui.set_jellyfin_user(jellyfin_user.clone().into());
+    ui.set_jellyfin_insecure_tls(jellyfin_insecure);
     ui.set_light_mode(light_mode);
     ui.set_accent_id(accent_id.clone().into());
     ui.set_dynamic_accent(dynamic_accent);
@@ -317,6 +354,16 @@ fn launch() -> Result<(), String> {
     let session = Rc::new(RefCell::new(Session {
         tx,
         client: None,
+        pending_navidrome: None,
+        pending_jellyfin: None,
+        pending_local: None,
+        jellyfin_url,
+        jellyfin_user,
+        jellyfin_insecure,
+        local_music_dir,
+        local_starred_songs,
+        local_starred_albums,
+        local_starred_artists,
         player,
         insecure: config.insecure_tls,
         volume: config.volume,
@@ -448,13 +495,50 @@ fn launch() -> Result<(), String> {
 
     wire(&ui, &session, &models);
     apply_theme(&ui, &session.borrow());
-    if !config.username.is_empty() && !config.server_url.is_empty() {
+    if (!config.username.is_empty() && !config.server_url.is_empty())
+        || (!config.jellyfin_user.is_empty() && !config.jellyfin_url.is_empty())
+        || !config.local_music_dir.is_empty()
+    {
         ui.set_checking_auth(true);
         let tx = session.borrow().tx.clone();
+        let url = config.server_url.clone();
         let user = config.username.clone();
+        let insecure = config.insecure_tls;
+        let jf_url = config.jellyfin_url.clone();
+        let jf_user = config.jellyfin_user.clone();
+        let jf_insecure = config.jellyfin_insecure_tls;
+        let local_dir = config.local_music_dir.clone();
+        let stars = LocalStars {
+            songs: config.local_starred_songs.iter().cloned().collect(),
+            albums: config.local_starred_albums.iter().cloned().collect(),
+            artists: config.local_starred_artists.iter().cloned().collect(),
+        };
         thread::spawn(move || {
-            let password = keystore::load_password(&user).ok();
-            let _ = tx.send(UiEvent::AutoLogin(password));
+            let navidrome = if !user.is_empty() && !url.is_empty() {
+                keystore::load_password(&user)
+                    .ok()
+                    .and_then(|pw| SubsonicClient::connect(&url, &user, &pw, insecure).ok())
+            } else {
+                None
+            };
+            let jellyfin = if !jf_user.is_empty() && !jf_url.is_empty() {
+                keystore::load_password(&format!("jellyfin:{jf_user}"))
+                    .ok()
+                    .and_then(|pw| JellyfinClient::connect(&jf_url, &jf_user, &pw, jf_insecure).ok())
+            } else {
+                None
+            };
+            let local = if !local_dir.is_empty() {
+                LocalLibrary::scan(&local_dir, stars).ok().map(Arc::new)
+            } else {
+                None
+            };
+            let _ = tx.send(UiEvent::AutoRestore {
+                navidrome,
+                jellyfin,
+                local,
+                note: None,
+            });
         });
     }
 
@@ -595,6 +679,116 @@ fn wire(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Rc<Models>) {
     let session_out = session.clone();
     let models_out = models.clone();
     ui.on_logout(move || logout(&ui_out, &session_out, &models_out));
+
+    let ui_local = ui.clone_strong();
+    let session_local = session.clone();
+    ui.on_validate_local(move || {
+        let path = ui_local.get_local_path().trim().to_string();
+        let (tx, stars) = {
+            let s = session_local.borrow();
+            (
+                s.tx.clone(),
+                LocalStars {
+                    songs: s.local_starred_songs.clone(),
+                    albums: s.local_starred_albums.clone(),
+                    artists: s.local_starred_artists.clone(),
+                },
+            )
+        };
+        ui_local.set_local_busy(true);
+        ui_local.set_local_error("".into());
+        thread::spawn(move || match LocalLibrary::scan(&path, stars) {
+            Ok(lib) => {
+                let summary = format!(
+                    "{} titres · {} albums",
+                    lib.track_count(),
+                    lib.album_count()
+                );
+                let _ = tx.send(UiEvent::LocalValidated {
+                    library: Arc::new(lib),
+                    path,
+                    summary,
+                });
+            }
+            Err(err) => {
+                let _ = tx.send(UiEvent::LocalFailed(err.to_string()));
+            }
+        });
+    });
+
+    let ui_jf = ui.clone_strong();
+    let session_jf = session.clone();
+    ui.on_connect_jellyfin(move || {
+        let url = ui_jf.get_jellyfin_url().trim().to_string();
+        let user = ui_jf.get_jellyfin_user().trim().to_string();
+        let pw = ui_jf.get_jellyfin_password().to_string();
+        let insecure = ui_jf.get_jellyfin_insecure_tls();
+        let tx = {
+            let mut s = session_jf.borrow_mut();
+            s.jellyfin_url = url.clone();
+            s.jellyfin_user = user.clone();
+            s.jellyfin_insecure = insecure;
+            s.tx.clone()
+        };
+        ui_jf.set_jellyfin_busy(true);
+        ui_jf.set_jellyfin_error("".into());
+        thread::spawn(move || match JellyfinClient::connect(&url, &user, &pw, insecure) {
+            Ok(client) => {
+                let _ = keystore::store_password(&format!("jellyfin:{user}"), &pw);
+                let _ = tx.send(UiEvent::JellyfinValidated { client });
+            }
+            Err(err) => {
+                let _ = tx.send(UiEvent::JellyfinFailed(err.to_string()));
+            }
+        });
+    });
+
+    let ui_enter = ui.clone_strong();
+    let session_enter = session.clone();
+    let models_enter = models.clone();
+    ui.on_enter_library(move || {
+        let (nav, jf, loc) = {
+            let s = session_enter.borrow();
+            (
+                s.pending_navidrome.clone(),
+                s.pending_jellyfin.clone(),
+                s.pending_local.clone(),
+            )
+        };
+        if nav.is_none() && jf.is_none() && loc.is_none() {
+            return;
+        }
+        let source = MusicSource::new(nav, jf, loc);
+        let username = source.username().to_string();
+        {
+            let mut s = session_enter.borrow_mut();
+            s.client = Some(source);
+            s.home_loaded = false;
+            s.library.clear();
+            s.artists.clear();
+            s.playlists.clear();
+            s.genres.clear();
+        }
+        ui_enter.set_logged_in(true);
+        ui_enter.set_username(username.into());
+        ui_enter.set_error("".into());
+        navigate(&ui_enter, &session_enter, &models_enter, 7);
+    });
+
+    let ui_sources = ui.clone_strong();
+    let session_sources = session.clone();
+    ui.on_open_sources(move || {
+        let s = session_sources.borrow();
+        ui_sources.set_navidrome_ok(s.pending_navidrome.is_some());
+        ui_sources.set_jellyfin_ok(s.pending_jellyfin.is_some());
+        ui_sources.set_local_ok(s.pending_local.is_some());
+        ui_sources.set_local_path(s.local_music_dir.clone().into());
+        ui_sources.set_active_source(0);
+        ui_sources.set_navidrome_error("".into());
+        ui_sources.set_jellyfin_error("".into());
+        ui_sources.set_local_error("".into());
+        ui_sources.set_logged_in(false);
+    });
 
     let ui_nav = ui.clone_strong();
     let session_nav = session.clone();
@@ -1038,7 +1232,7 @@ fn begin_login(
     insecure: bool,
 ) {
     if user.trim().is_empty() {
-        ui.set_error("Indiquez le nom d'utilisateur.".into());
+        ui.set_navidrome_error("Indiquez le nom d'utilisateur.".into());
         return;
     }
     {
@@ -1049,8 +1243,8 @@ fn begin_login(
         session.server_url = url.clone();
         session.username = user.clone();
     }
-    ui.set_busy(true);
-    ui.set_error("".into());
+    ui.set_navidrome_busy(true);
+    ui.set_navidrome_error("".into());
     let tx = session.borrow().tx.clone();
     let volume = session.borrow().volume;
     let artist_grid = session.borrow().artist_grid;
@@ -1064,6 +1258,25 @@ fn begin_login(
     let starred_playlists: Vec<String> = session
         .borrow()
         .starred_playlists
+        .iter()
+        .cloned()
+        .collect();
+    let local_music_dir = session.borrow().local_music_dir.clone();
+    let local_starred_songs: Vec<String> = session
+        .borrow()
+        .local_starred_songs
+        .iter()
+        .cloned()
+        .collect();
+    let local_starred_albums: Vec<String> = session
+        .borrow()
+        .local_starred_albums
+        .iter()
+        .cloned()
+        .collect();
+    let local_starred_artists: Vec<String> = session
+        .borrow()
+        .local_starred_artists
         .iter()
         .cloned()
         .collect();
@@ -1087,12 +1300,19 @@ fn begin_login(
                     eq_enabled,
                     eq_preset,
                     eq_bands,
+                    local_music_dir,
+                    local_starred_songs,
+                    local_starred_albums,
+                    local_starred_artists,
+                    jellyfin_url: String::new(),
+                    jellyfin_user: String::new(),
+                    jellyfin_insecure_tls: false,
                 };
                 let _ = config::save_config(&saved);
-                let _ = tx.send(UiEvent::LoginOk { client, note });
+                let _ = tx.send(UiEvent::NavidromeValidated { client, note });
             }
             Err(err) => {
-                let _ = tx.send(UiEvent::LoginErr(err.to_string()));
+                let _ = tx.send(UiEvent::NavidromeFailed(err.to_string()));
             }
         },
     );
@@ -1103,6 +1323,12 @@ fn logout(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models) {
         let mut session = session.borrow_mut();
         let user = session.username.clone();
         session.client = None;
+        session.pending_navidrome = None;
+        session.pending_jellyfin = None;
+        session.pending_local = None;
+        session.local_music_dir.clear();
+        session.jellyfin_url.clear();
+        session.jellyfin_user.clear();
         session.player.stop();
         session.current = None;
         session.queue.clear();
@@ -1133,6 +1359,12 @@ fn logout(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models) {
     }
     ui.set_checking_auth(false);
     ui.set_logged_in(false);
+    ui.set_navidrome_ok(false);
+    ui.set_jellyfin_ok(false);
+    ui.set_local_ok(false);
+    ui.set_local_path("".into());
+    ui.set_local_summary("".into());
+    ui.set_active_source(0);
     ui.set_password("".into());
     ui.set_playing(false);
     ui.set_buffering(false);
@@ -1414,47 +1646,102 @@ fn drain(
 
 fn apply_event(ui: &AppWindow, session: &Rc<RefCell<Session>>, models: &Models, event: UiEvent) {
     match event {
-        UiEvent::AutoLogin(password) => {
-            let (started, url, user, insecure) = {
-                let session = session.borrow();
-                (
-                    session.login_started,
-                    session.server_url.clone(),
-                    session.username.clone(),
-                    session.insecure,
-                )
-            };
-            if started {
-                return;
-            }
-            if let Some(password) = password {
-                begin_login(ui, session, url, user, password, insecure);
-            } else {
-                ui.set_checking_auth(false);
+        UiEvent::AutoRestore {
+            navidrome,
+            jellyfin,
+            local,
+            note,
+        } => {
+            ui.set_checking_auth(false);
+            if navidrome.is_some() || jellyfin.is_some() || local.is_some() {
+                let nav_ok = navidrome.is_some();
+                let jf_ok = jellyfin.is_some();
+                let loc_ok = local.is_some();
+                let summary = local
+                    .as_ref()
+                    .map(|l| format!("{} titres · {} albums", l.track_count(), l.album_count()))
+                    .unwrap_or_default();
+                let source = MusicSource::new(navidrome.clone(), jellyfin.clone(), local.clone());
+                let username = source.username().to_string();
+                {
+                    let mut s = session.borrow_mut();
+                    s.pending_navidrome = navidrome;
+                    s.pending_jellyfin = jellyfin;
+                    s.pending_local = local;
+                    s.client = Some(source);
+                }
+                ui.set_navidrome_ok(nav_ok);
+                ui.set_jellyfin_ok(jf_ok);
+                ui.set_local_ok(loc_ok);
+                ui.set_local_summary(summary.into());
+                ui.set_logged_in(true);
+                ui.set_username(username.into());
+                ui.set_error("".into());
+                if let Some(note) = note {
+                    ui.set_hint(note.into());
+                }
+                navigate(ui, session, models, 7);
             }
         }
-        UiEvent::LoginOk { client, note } => {
-            finish_pending(ui, session);
-            ui.set_checking_auth(false);
+        UiEvent::JellyfinValidated { client } => {
+            ui.set_jellyfin_busy(false);
+            ui.set_jellyfin_error("".into());
             {
-                let mut session = session.borrow_mut();
-                session.server_url = client.base_url().to_string();
-                session.username = client.username().to_string();
-                session.client = Some(client);
+                let mut s = session.borrow_mut();
+                s.jellyfin_url = client.base_url().to_string();
+                s.jellyfin_user = client.username().to_string();
+                s.pending_jellyfin = Some(client);
+                flush_config(&mut s);
             }
-            ui.set_password("".into());
-            ui.set_logged_in(true);
-            ui.set_username(session.borrow().username.clone().into());
-            ui.set_error("".into());
+            ui.set_jellyfin_password("".into());
+            ui.set_jellyfin_ok(true);
+            ui.set_active_source(0);
+        }
+        UiEvent::JellyfinFailed(message) => {
+            ui.set_jellyfin_busy(false);
+            ui.set_jellyfin_error(message.into());
+        }
+        UiEvent::NavidromeValidated { client, note } => {
+            finish_pending(ui, session);
+            ui.set_navidrome_busy(false);
+            ui.set_navidrome_error("".into());
+            {
+                let mut s = session.borrow_mut();
+                s.server_url = client.base_url().to_string();
+                s.username = client.username().to_string();
+                s.pending_navidrome = Some(client);
+            }
+            ui.set_navidrome_ok(true);
+            ui.set_active_source(0);
             if let Some(note) = note {
                 ui.set_hint(note.into());
             }
-            navigate(ui, session, models, 7);
         }
-        UiEvent::LoginErr(message) => {
+        UiEvent::NavidromeFailed(message) => {
             finish_pending(ui, session);
-            ui.set_checking_auth(false);
-            ui.set_error(message.into());
+            ui.set_navidrome_busy(false);
+            ui.set_navidrome_error(message.into());
+        }
+        UiEvent::LocalValidated {
+            library,
+            path,
+            summary,
+        } => {
+            ui.set_local_busy(false);
+            ui.set_local_error("".into());
+            {
+                let mut s = session.borrow_mut();
+                s.local_music_dir = path;
+                s.pending_local = Some(library);
+                flush_config(&mut s);
+            }
+            ui.set_local_summary(summary.into());
+            ui.set_local_ok(true);
+            ui.set_active_source(0);
+        }
+        UiEvent::LocalFailed(message) => {
+            ui.set_local_busy(false);
+            ui.set_local_error(message.into());
         }
         UiEvent::Albums {
             token,
@@ -2967,6 +3254,11 @@ fn request_playlist_cover(session: &mut Session, playlist: &Playlist) {
 }
 
 fn flush_config(session: &mut Session) {
+    if let Some(stars) = session.client.as_ref().and_then(MusicSource::local_stars_snapshot) {
+        session.local_starred_songs = stars.songs;
+        session.local_starred_albums = stars.albums;
+        session.local_starred_artists = stars.artists;
+    }
     let config = Config {
         server_url: session.server_url.clone(),
         username: session.username.clone(),
@@ -2981,6 +3273,13 @@ fn flush_config(session: &mut Session) {
         eq_enabled: session.eq_enabled,
         eq_preset: session.eq_preset.clone(),
         eq_bands: session.eq_bands,
+        local_music_dir: session.local_music_dir.clone(),
+        local_starred_songs: session.local_starred_songs.iter().cloned().collect(),
+        local_starred_albums: session.local_starred_albums.iter().cloned().collect(),
+        local_starred_artists: session.local_starred_artists.iter().cloned().collect(),
+        jellyfin_url: session.jellyfin_url.clone(),
+        jellyfin_user: session.jellyfin_user.clone(),
+        jellyfin_insecure_tls: session.jellyfin_insecure,
     };
     let _ = config::save_config(&config);
     session.volume_dirty = false;

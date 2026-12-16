@@ -777,6 +777,33 @@ fn audio_thread(rx: std::sync::mpsc::Receiver<Command>, state: Shared) {
 }
 
 fn download(url: String, insecure_tls: bool, bytes: ByteStream, cancel: Arc<AtomicBool>) {
+    if let Some(path) = url.strip_prefix("file://") {
+        let mut file = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(_) => {
+                bytes.fail("Impossible d'ouvrir le fichier audio local.");
+                return;
+            }
+        };
+        let mut chunk = [0u8; 32 * 1024];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                bytes.finish();
+                return;
+            }
+            match file.read(&mut chunk) {
+                Ok(0) => {
+                    bytes.finish();
+                    return;
+                }
+                Ok(count) => bytes.append(&chunk[..count]),
+                Err(_) => {
+                    bytes.fail("Erreur de lecture du fichier audio local.");
+                    return;
+                }
+            }
+        }
+    }
     let client = match reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .user_agent(concat!("loop/", env!("CARGO_PKG_VERSION")))

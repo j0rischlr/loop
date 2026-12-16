@@ -45,6 +45,23 @@ pub struct Config {
     /// Gains des 10 bandes EQ en dB (-12.0 à +12.0).
     #[serde(default)]
     pub eq_bands: [f32; 10],
+    /// Chemin du dossier musical local (vide si non configuré).
+    #[serde(default)]
+    pub local_music_dir: String,
+    /// Favoris locaux persistés.
+    #[serde(default)]
+    pub local_starred_songs: Vec<String>,
+    #[serde(default)]
+    pub local_starred_albums: Vec<String>,
+    #[serde(default)]
+    pub local_starred_artists: Vec<String>,
+    /// URL et utilisateur Jellyfin.
+    #[serde(default)]
+    pub jellyfin_url: String,
+    #[serde(default)]
+    pub jellyfin_user: String,
+    #[serde(default)]
+    pub jellyfin_insecure_tls: bool,
 }
 
 fn default_volume() -> f32 {
@@ -177,6 +194,13 @@ impl Default for Config {
             eq_enabled: false,
             eq_preset: default_eq_preset(),
             eq_bands: [0.0; 10],
+            local_music_dir: String::new(),
+            local_starred_songs: Vec::new(),
+            local_starred_albums: Vec::new(),
+            local_starred_artists: Vec::new(),
+            jellyfin_url: String::new(),
+            jellyfin_user: String::new(),
+            jellyfin_insecure_tls: false,
         }
     }
 }
@@ -344,6 +368,13 @@ mod tests {
             eq_enabled: true,
             eq_preset: "rock".into(),
             eq_bands: [4.5, 3.5, 2.0, 0.5, -1.0, -0.5, 1.5, 3.5, 4.5, 4.0],
+            local_music_dir: "/tmp/music".into(),
+            local_starred_songs: vec!["local:t:1".into()],
+            local_starred_albums: vec!["local:a:1".into()],
+            local_starred_artists: vec!["local:ar:1".into()],
+            jellyfin_url: "http://localhost:8096".into(),
+            jellyfin_user: "jf".into(),
+            jellyfin_insecure_tls: false,
         };
         save_config_file(&path, &config).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;

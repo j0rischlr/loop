@@ -2108,6 +2108,151 @@ component HomeShelf inherits VerticalLayout {
     }
 }
 
+component SourceTile inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> icon-path;
+    in property <image> icon-image;
+    in property <bool> has-icon-image: false;
+    in property <bool> selected: false;
+    in property <bool> validated: false;
+    callback clicked();
+
+    property <bool> pulse: false;
+    changed validated => {
+        if (self.validated) {
+            self.pulse = true;
+            pulse-timer.running = false;
+            pulse-timer.running = true;
+        }
+    }
+    pulse-timer := Timer {
+        interval: 600ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.pulse = false;
+        }
+    }
+
+    height: 118px;
+    border-radius: 16px;
+    background: root.validated
+        ? #10b98118
+        : (root.selected ? Theme.accent-soft : (tile-area.has-hover ? Theme.bg-surface-hover : Theme.bg-surface));
+    border-width: root.selected || root.validated ? 1.5px : 1px;
+    border-color: root.validated ? #34d399 : (root.selected ? Theme.accent : Theme.border);
+    animate background, border-color { duration: 220ms; easing: ease; }
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 48px;
+                height: 48px;
+
+                // Halo expansif à la validation
+                Rectangle {
+                    width: root.pulse ? 72px : 44px;
+                    height: self.width;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: self.width / 2;
+                    border-width: 2px;
+                    border-color: #34d399;
+                    opacity: root.pulse ? 0.0 : (root.validated ? 0.0 : 0.0);
+                    animate width, height { duration: 550ms; easing: ease-out; }
+                    animate opacity { duration: 550ms; easing: ease-out; }
+                }
+
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 14px;
+                    background: root.validated
+                        ? #10b98126
+                        : (root.selected ? Theme.accent.with-alpha(0.22) : Theme.bg-surface-alt);
+                    animate background { duration: 200ms; easing: ease; }
+
+                    if root.has-icon-image: Image {
+                        source: root.icon-image;
+                        width: 26px;
+                        height: 26px;
+                        x: 11px;
+                        y: 11px;
+                        image-fit: ImageFit.contain;
+                    }
+                    if !root.has-icon-image: Path {
+                        width: 24px;
+                        height: 24px;
+                        x: 12px;
+                        y: 12px;
+                        viewbox-x: 0;
+                        viewbox-y: 0;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        fill: transparent;
+                        stroke: root.validated ? #34d399 : (root.selected ? Theme.accent : Theme.text-primary);
+                        stroke-width: 1.9px;
+                        commands: root.icon-path;
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: 14px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.subtitle;
+            color: root.validated ? #34d399 : Theme.text-muted;
+            font-size: 11px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // Badge coche animé (effet ressort)
+    Rectangle {
+        x: parent.width - self.width - 10px;
+        y: 10px;
+        width: root.validated ? 22px : 0px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: #10b981;
+        clip: true;
+        animate width, height { duration: 300ms; easing: cubic-bezier(0.22, 1.4, 0.36, 1); }
+
+        Path {
+            width: 13px;
+            height: 13px;
+            x: 4.5px;
+            y: 4.5px;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            fill: transparent;
+            stroke: #ffffff;
+            stroke-width: 3px;
+            commands: "M5 13l4 4L19 7";
+        }
+    }
+
+    tile-area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Loop";
     preferred-width: 1180px;
@@ -2121,6 +2266,22 @@ export component AppWindow inherits Window {
     in-out property <bool> logged-in: false;
     in-out property <bool> checking-auth: false;
     in-out property <bool> busy: false;
+    in-out property <int> active-source: 0;
+    in-out property <bool> navidrome-ok: false;
+    in-out property <bool> navidrome-busy: false;
+    in-out property <string> navidrome-error: "";
+    in-out property <bool> jellyfin-ok: false;
+    in-out property <bool> jellyfin-busy: false;
+    in-out property <string> jellyfin-url: "";
+    in-out property <string> jellyfin-user: "";
+    in-out property <string> jellyfin-password: "";
+    in-out property <bool> jellyfin-insecure-tls: false;
+    in-out property <string> jellyfin-error: "";
+    in-out property <bool> local-ok: false;
+    in-out property <bool> local-busy: false;
+    in-out property <string> local-path: "";
+    in-out property <string> local-summary: "";
+    in-out property <string> local-error: "";
     in-out property <bool> insecure-tls: false;
     in-out property <string> error: "";
     in-out property <string> server-url: "";
@@ -2236,6 +2397,10 @@ export component AppWindow inherits Window {
     in-out property <int> focus-tick: 0;
 
     callback login();
+    callback connect-jellyfin();
+    callback validate-local();
+    callback enter-library();
+    callback open-sources();
     callback logout();
     callback navigate(int);
     callback refresh-home();
@@ -2367,8 +2532,8 @@ export component AppWindow inherits Window {
             background: Theme.bg-window;
 
             Rectangle {
-                width: min(440px, parent.width - 48px);
-                height: 560px;
+                width: min(580px, parent.width - 48px);
+                height: card-col.preferred-height;
                 x: (parent.width - self.width) / 2;
                 y: max(24px, (parent.height - self.height) / 2);
                 border-radius: 24px;
@@ -2378,28 +2543,30 @@ export component AppWindow inherits Window {
                 property <bool> shown: false;
                 opacity: shown ? 1 : 0;
                 animate opacity { duration: 220ms; easing: ease-out; }
+                animate height { duration: 220ms; easing: ease-out; }
                 init => { shown = true; }
 
-                VerticalLayout {
-                    padding: 36px;
+                card-col := VerticalLayout {
+                    padding: 32px;
                     spacing: 16px;
+
                     HorizontalLayout {
                         spacing: 12px;
                         alignment: center;
                         Rectangle {
-                            width: 36px;
-                            height: 36px;
-                            border-radius: 18px;
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 17px;
                             border-width: 3px;
                             border-color: Theme.accent;
                             Rectangle {
-                                property <angle> phase: root.busy ? mod(animation-tick() / 1s, 1) * 360deg : -45deg;
+                                property <angle> phase: (root.navidrome-busy || root.jellyfin-busy || root.local-busy) ? mod(animation-tick() / 1s, 1) * 360deg : -45deg;
                                 width: 10px;
                                 height: 10px;
                                 border-radius: 5px;
                                 background: #5ee0c5;
-                                x: root.busy ? (parent.width - self.width) / 2 + cos(phase) * 11px : 18px;
-                                y: root.busy ? (parent.height - self.height) / 2 + sin(phase) * 11px : 4px;
+                                x: (root.navidrome-busy || root.jellyfin-busy || root.local-busy) ? (parent.width - self.width) / 2 + cos(phase) * 10px : 17px;
+                                y: (root.navidrome-busy || root.jellyfin-busy || root.local-busy) ? (parent.height - self.height) / 2 + sin(phase) * 10px : 4px;
                             }
                         }
                         Text {
@@ -2410,65 +2577,220 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                         }
                     }
+
                     Text {
-                        text: "Votre musique, chez vous.";
+                        text: "Choisissez vos sources musicales";
                         color: Theme.text-muted;
                         font-size: 14px;
                         horizontal-alignment: center;
                     }
-                    Field {
-                        label: "Adresse du serveur";
-                        placeholder: "https://musique.exemple";
-                        value <=> root.server-url;
-                    }
-                    Field {
-                        label: "Nom d'utilisateur";
-                        value <=> root.username;
-                    }
-                    Field {
-                        label: "Mot de passe";
-                        secret: true;
-                        value <=> root.password;
-                        accepted => { root.login(); }
-                    }
+
                     HorizontalLayout {
-                        spacing: 10px;
-                        Rectangle {
-                            width: 18px;
-                            height: 18px;
-                            border-radius: 5px;
-                            border-width: 1px;
-                            border-color: Theme.accent;
-                            background: root.insecure-tls ? Theme.accent : transparent;
+                        spacing: 12px;
+                        SourceTile {
+                            horizontal-stretch: 1;
+                            title: "Navidrome";
+                            subtitle: root.navidrome-ok ? "Connecté" : "Serveur Subsonic";
+                            has-icon-image: true;
+                            icon-image: @image-url("./icons/navidrome.svg");
+                            selected: root.active-source == 1;
+                            validated: root.navidrome-ok;
+                            clicked => {
+                                root.active-source = root.active-source == 1 ? 0 : 1;
+                            }
+                        }
+                        SourceTile {
+                            horizontal-stretch: 1;
+                            title: "Jellyfin";
+                            subtitle: root.jellyfin-ok ? "Connecté" : "Serveur média";
+                            has-icon-image: true;
+                            icon-image: @image-url("./icons/jellyfin.svg");
+                            selected: root.active-source == 3;
+                            validated: root.jellyfin-ok;
+                            clicked => {
+                                root.active-source = root.active-source == 3 ? 0 : 3;
+                            }
+                        }
+                        SourceTile {
+                            horizontal-stretch: 1;
+                            title: "Dossier local";
+                            subtitle: root.local-ok ? root.local-summary : "Fichiers sur cet appareil";
+                            icon-path: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z";
+                            selected: root.active-source == 2;
+                            validated: root.local-ok;
+                            clicked => {
+                                root.active-source = root.active-source == 2 ? 0 : 2;
+                            }
+                        }
+                    }
+
+                    // Formulaire déroulant Navidrome
+                    Rectangle {
+                        height: root.active-source == 1 ? nav-form.preferred-height : 0px;
+                        clip: true;
+                        animate height { duration: 240ms; easing: ease-out; }
+                        nav-form := VerticalLayout {
+                            spacing: 12px;
+                            padding-top: 4px;
+                            Field {
+                                label: "Adresse du serveur";
+                                placeholder: "https://musique.exemple";
+                                value <=> root.server-url;
+                            }
+                            Field {
+                                label: "Nom d'utilisateur";
+                                value <=> root.username;
+                            }
+                            Field {
+                                label: "Mot de passe";
+                                secret: true;
+                                value <=> root.password;
+                                accepted => { root.login(); }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 18px;
+                                    height: 18px;
+                                    border-radius: 5px;
+                                    border-width: 1px;
+                                    border-color: Theme.accent;
+                                    background: root.insecure-tls ? Theme.accent : transparent;
+                                    Text {
+                                        text: root.insecure-tls ? "✓" : "";
+                                        color: Theme.bg-window;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.insecure-tls = !root.insecure-tls; }
+                                    }
+                                }
+                                Text {
+                                    text: "Accepter un certificat non vérifié";
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.navidrome-error != "": Text {
+                                text: root.navidrome-error;
+                                color: #ffb3c0;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            PrimaryButton {
+                                label: "Connecter Navidrome";
+                                busy: root.navidrome-busy;
+                                clicked => { root.login(); }
+                            }
+                        }
+                    }
+
+                    // Formulaire déroulant Dossier local
+                    Rectangle {
+                        height: root.active-source == 2 ? local-form.preferred-height : 0px;
+                        clip: true;
+                        animate height { duration: 240ms; easing: ease-out; }
+                        local-form := VerticalLayout {
+                            spacing: 12px;
+                            padding-top: 4px;
+                            Field {
+                                label: "Chemin du dossier musical";
+                                placeholder: "~/Musique";
+                                value <=> root.local-path;
+                                accepted => { root.validate-local(); }
+                            }
                             Text {
-                                text: root.insecure-tls ? "✓" : "";
-                                color: Theme.bg-window;
-                                font-size: 12px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                                text: "Formats supportés : MP3, FLAC, M4A, AAC, ALAC, OGG, WAV, M3U.";
+                                color: Theme.text-subtle;
+                                font-size: 11px;
+                                wrap: word-wrap;
                             }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.insecure-tls = !root.insecure-tls; }
+                            if root.local-error != "": Text {
+                                text: root.local-error;
+                                color: #ffb3c0;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            PrimaryButton {
+                                label: "Valider le dossier";
+                                busy: root.local-busy;
+                                clicked => { root.validate-local(); }
                             }
                         }
-                        Text {
-                            text: "Accepter un certificat non vérifié";
-                            color: Theme.text-muted;
-                            font-size: 12px;
-                            vertical-alignment: center;
+                    }
+
+                    // Formulaire déroulant Jellyfin
+                    Rectangle {
+                        height: root.active-source == 3 ? jf-form.preferred-height : 0px;
+                        clip: true;
+                        animate height { duration: 240ms; easing: ease-out; }
+                        jf-form := VerticalLayout {
+                            spacing: 12px;
+                            padding-top: 4px;
+                            Field {
+                                label: "Adresse du serveur Jellyfin";
+                                placeholder: "http://localhost:8096";
+                                value <=> root.jellyfin-url;
+                            }
+                            Field {
+                                label: "Nom d'utilisateur";
+                                value <=> root.jellyfin-user;
+                            }
+                            Field {
+                                label: "Mot de passe";
+                                secret: true;
+                                value <=> root.jellyfin-password;
+                                accepted => { root.connect-jellyfin(); }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 18px;
+                                    height: 18px;
+                                    border-radius: 5px;
+                                    border-width: 1px;
+                                    border-color: Theme.accent;
+                                    background: root.jellyfin-insecure-tls ? Theme.accent : transparent;
+                                    Text {
+                                        text: root.jellyfin-insecure-tls ? "✓" : "";
+                                        color: Theme.bg-window;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.jellyfin-insecure-tls = !root.jellyfin-insecure-tls; }
+                                    }
+                                }
+                                Text {
+                                    text: "Accepter un certificat non vérifié";
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.jellyfin-error != "": Text {
+                                text: root.jellyfin-error;
+                                color: #ffb3c0;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            PrimaryButton {
+                                label: "Connecter Jellyfin";
+                                busy: root.jellyfin-busy;
+                                clicked => { root.connect-jellyfin(); }
+                            }
                         }
                     }
-                    if root.error != "": Text {
-                        text: root.error;
-                        color: #ffb3c0;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                    }
-                    PrimaryButton {
-                        label: "Se connecter";
-                        busy: root.busy;
-                        clicked => { root.login(); }
+
+                    if root.navidrome-ok || root.jellyfin-ok || root.local-ok: PrimaryButton {
+                        label: "Ouvrir ma bibliothèque";
+                        clicked => { root.enter-library(); }
                     }
                 }
             }
@@ -2574,7 +2896,7 @@ export component AppWindow inherits Window {
                                     x: -152px;
                                     y: parent.height + 6px;
                                     width: 180px;
-                                    height: 52px;
+                                    height: 94px;
                                     Rectangle {
                                         width: 100%;
                                         height: 100%;
@@ -2585,25 +2907,45 @@ export component AppWindow inherits Window {
                                         drop-shadow-blur: 18px;
                                         drop-shadow-color: #00000088;
                                         drop-shadow-offset-y: 8px;
-                                        Rectangle {
-                                            x: 6px;
-                                            y: 6px;
-                                            width: parent.width - 12px;
-                                            height: parent.height - 12px;
-                                            border-radius: 8px;
-                                            background: out.has-hover ? #3a2430 : transparent;
-                                            Text {
-                                                text: "Déconnexion";
-                                                color: #ffb3c0;
-                                                font-size: 13px;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
+                                        VerticalLayout {
+                                            padding: 6px;
+                                            spacing: 2px;
+                                            Rectangle {
+                                                height: 40px;
+                                                border-radius: 8px;
+                                                background: src-a.has-hover ? Theme.bg-surface-hover : transparent;
+                                                Text {
+                                                    text: "Sources musicales";
+                                                    color: Theme.text-primary;
+                                                    font-size: 13px;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                                src-a := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        account-menu.close();
+                                                        root.open-sources();
+                                                    }
+                                                }
                                             }
-                                            out := TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => {
-                                                    account-menu.close();
-                                                    root.logout();
+                                            Rectangle {
+                                                height: 40px;
+                                                border-radius: 8px;
+                                                background: out.has-hover ? #3a2430 : transparent;
+                                                Text {
+                                                    text: "Déconnexion";
+                                                    color: #ffb3c0;
+                                                    font-size: 13px;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                                out := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        account-menu.close();
+                                                        root.logout();
+                                                    }
                                                 }
                                             }
                                         }

@@ -1,19 +1,11 @@
 # Loop
 
-<img width="1384" height="983" alt="image" src="https://github.com/user-attachments/assets/cfba19e9-78b6-47aa-9deb-410e24295217" />
-<img width="1384" height="983" alt="image" src="https://github.com/user-attachments/assets/7c13bee5-1fa8-490c-adc2-e248bd7ba8eb" />
-<img width="1384" height="983" alt="image" src="https://github.com/user-attachments/assets/d5f165d0-5c9a-4836-b191-9cf164e9ee9f" />
-<img width="1384" height="983" alt="image" src="https://github.com/user-attachments/assets/9e0343e0-76e4-41c8-b2f9-cbc40cd904de" />
-
-
-
-
-
-**Loop** est un client musical natif, rapide et léger pour **Navidrome** (API Subsonic), écrit en Rust avec une interface Slint.
+**Loop** est un client musical natif, rapide et léger pour **Navidrome** (API Subsonic), **Jellyfin** et vos **fichiers locaux**, écrit en Rust avec une interface Slint.
 
 ## Fonctionnalités
 
-- **Streaming progressif** : lecture audio immédiate dès les premiers octets reçus (MP3, AAC, ALAC, FLAC, etc.).
+- **Multi-sources** : connectez-vous à **Navidrome**, **Jellyfin**, un **dossier local** (MP3, FLAC, M4A, AAC, ALAC, OGG, WAV, M3U) ou combinez-les dans une bibliothèque unifiée.
+- **Streaming & lecture locale** : lecture audio progressive immédiate (distante ou locale `file://`).
 - **Égaliseur audio 10 bandes** : filtres biquad en temps réel, 8 presets intégrés, courbe de réponse animée et analyseur de spectre FFT.
 - **Bibliothèque complète** : Accueil (ajouts récents, titres récemment joués, découvertes), Albums, Artistes, Playlists, Genres, Favoris et Recherche.
 - **Interface personnalisable** : thèmes sombre/clair, palette de couleurs d'accentuation et accentuation dynamique selon la pochette en cours.
